@@ -9,11 +9,11 @@ import 'package:nyika_social/nav.dart';
 
 import 'package:nyika_social/presentation/common/nyika_social_shell.dart';
 import 'package:nyika_social/presentation/network/network_pro_home.dart';
+import 'package:nyika_social/presentation/network/messages/conversations_list.dart';
 import 'package:nyika_social/presentation/chat/chat_list_page.dart';
 import 'package:nyika_social/presentation/chat/chat_screen.dart' as ThixChat;
 import 'package:nyika_social/models/chat/chat_conversation.dart';
 
-import 'package:nyika_social/presentation/auth/login_page.dart';
 
 import 'package:nyika_social/presentation/chat/call/call_page.dart';
 import 'package:nyika_social/presentation/chat/call/incoming_call_page.dart';
@@ -68,12 +68,6 @@ class AppRouter {
         GoRoute(
           path: '/',
           redirect: (_, __) => AppRoutes.network,
-        ),
-
-        GoRoute(
-          path: AppRoutes.login,
-          name: 'login',
-          builder: (_, __) => const LoginPage(),
         ),
 
         StatefulShellRoute.indexedStack(
