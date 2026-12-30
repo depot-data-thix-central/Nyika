@@ -1,5 +1,6 @@
+
 // lib/main.dart
-// NYIKA SOCIAL — Firebase, Supabase, notifications et appels.
+// NYIKA SOCIAL — Web and Mobile entry point.
 
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -28,18 +29,30 @@ Future<void> firebaseMessagingBackgroundHandler(
     );
     debugPrint('[NYIKA] Background message: ${message.messageId}');
   } catch (e) {
-    debugPrint('[NYIKA] Firebase background error: $e');
+    debugPrint('[NYIKA] Background error: $e');
   }
 }
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
 
+  // Launch the application without waiting for remote services.
+  runApp(
+    const ProviderScope(
+      child: NyikaSocialApp(),
+    ),
+  );
+
+  // Initialize services after the first frame.
+  _initializeServices();
+}
+
+Future<void> _initializeServices() async {
   try {
     await Hive.initFlutter();
     debugPrint('[NYIKA] Hive initialized');
   } catch (e) {
-    debugPrint('[NYIKA] Hive: $e');
+    debugPrint('[NYIKA] Hive error: $e');
   }
 
   try {
@@ -64,11 +77,19 @@ Future<void> main() async {
     debugPrint('[NYIKA] Backend initialization: $e');
   }
 
-  runApp(
-    const ProviderScope(
-      child: NyikaSocialApp(),
-    ),
-  );
+  try {
+    await PushNotificationService.instance.initialize();
+    debugPrint('[NYIKA] Push notifications initialized');
+  } catch (e) {
+    debugPrint('[NYIKA] Push initialization: $e');
+  }
+
+  try {
+    await AppBadgeSyncService.refreshNow();
+    debugPrint('[NYIKA] Badge refreshed');
+  } catch (e) {
+    debugPrint('[NYIKA] Badge refresh: $e');
+  }
 }
 
 class NyikaSocialApp extends StatefulWidget {
@@ -82,36 +103,6 @@ class _NyikaSocialAppState extends State<NyikaSocialApp> {
   late final router = AppRouter.create(
     navigatorKey: rootNavigatorKey,
   );
-
-  bool _pushStarted = false;
-
-  @override
-  void didChangeDependencies() {
-    super.didChangeDependencies();
-
-    if (_pushStarted) return;
-    _pushStarted = true;
-
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      _initializePush();
-    });
-  }
-
-  Future<void> _initializePush() async {
-    try {
-      await PushNotificationService.instance.initialize();
-      debugPrint('[NYIKA] Push notifications initialized');
-    } catch (e) {
-      debugPrint('[NYIKA] Push initialization failed: $e');
-    }
-
-    try {
-      await AppBadgeSyncService.refreshNow();
-      debugPrint('[NYIKA] Badge refreshed');
-    } catch (e) {
-      debugPrint('[NYIKA] Badge refresh: $e');
-    }
-  }
 
   @override
   void dispose() {
