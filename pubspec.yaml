@@ -179,7 +179,6 @@ flutter:
 
   assets:
     # OTA : généré par `shorebird init` (app_id). Une seule occurrence suffit.
-    - shorebird.yaml
     - assets/images/
     - assets/icons/
     - assets/sounds/ringtone.mp3
