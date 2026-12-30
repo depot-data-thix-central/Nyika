@@ -1,6 +1,6 @@
-
 // lib/main.dart
 // NYIKA SOCIAL — Web and Mobile entry point.
+// Démarrage : Hive → Supabase → session → runApp (NetworkProHome ou /login).
 
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -36,18 +36,7 @@ Future<void> firebaseMessagingBackgroundHandler(
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
 
-  // Launch the application without waiting for remote services.
-  runApp(
-    const ProviderScope(
-      child: NyikaSocialApp(),
-    ),
-  );
-
-  // Initialize services after the first frame.
-  _initializeServices();
-}
-
-Future<void> _initializeServices() async {
+  // 1) Stockage local — nécessaire au snapshot de session.
   try {
     await Hive.initFlutter();
     debugPrint('[NYIKA] Hive initialized');
@@ -55,6 +44,28 @@ Future<void> _initializeServices() async {
     debugPrint('[NYIKA] Hive error: $e');
   }
 
+  // 2) Backend + session AVANT le premier écran :
+  //    NetworkProHome lit authControllerProvider dès la première frame.
+  try {
+    await SupabaseConfig.initialize();
+    await AuthController.instance.init();
+    debugPrint('[NYIKA] Supabase and authentication initialized');
+  } catch (e) {
+    debugPrint('[NYIKA] Backend initialization: $e');
+  }
+
+  // 3) Premier écran : NetworkProHome (ou /login si non authentifié).
+  runApp(
+    const ProviderScope(
+      child: NyikaSocialApp(),
+    ),
+  );
+
+  // 4) Services non bloquants après le premier frame.
+  _initializeBackgroundServices();
+}
+
+Future<void> _initializeBackgroundServices() async {
   try {
     await Firebase.initializeApp(
       options: DefaultFirebaseOptions.currentPlatform,
@@ -67,14 +78,6 @@ Future<void> _initializeServices() async {
     debugPrint('[NYIKA] Firebase initialized');
   } catch (e) {
     debugPrint('[NYIKA] Firebase initialization: $e');
-  }
-
-  try {
-    await SupabaseConfig.initialize();
-    await AuthController.instance.init();
-    debugPrint('[NYIKA] Supabase and authentication initialized');
-  } catch (e) {
-    debugPrint('[NYIKA] Backend initialization: $e');
   }
 
   try {
