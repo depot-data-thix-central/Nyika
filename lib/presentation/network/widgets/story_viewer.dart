@@ -23,7 +23,6 @@ import '../../../models/network_story.dart';
 import 'package:nyika_social/models/certification_tier.dart';
 import 'package:nyika_social/presentation/certification/widgets/certification_name_badge.dart';
 import 'package:nyika_social/features/network/presentation/providers/user_profile_providers.dart';
-import 'package:nyika_social/core/theme/thix_design_policy.dart';
 
 class StoryViewer extends StatefulWidget {
   final List<NetworkStory> stories;
@@ -653,11 +652,11 @@ class _StoryViewerState extends State<StoryViewer> with TickerProviderStateMixin
               Container(
                 padding: const EdgeInsets.all(26),
                 decoration: BoxDecoration(
-                  color: ThixPolicy.gold.withOpacity(0.2),
+                  color: const Color(0xFFD4AF37).withOpacity(0.2),
                   shape: BoxShape.circle,
-                  border: Border.all(color: ThixPolicy.gold.withOpacity(0.5), width: 2),
+                  border: Border.all(color: const Color(0xFFD4AF37).withOpacity(0.5), width: 2),
                 ),
-                child: const Icon(Icons.headphones_rounded, color: ThixPolicy.gold, size: 54),
+                child: const Icon(Icons.headphones_rounded, color: const Color(0xFFD4AF37), size: 54),
               ),
               const SizedBox(height: 16),
               const Text('Message vocal',
@@ -798,14 +797,14 @@ class _BottomBar extends StatelessWidget {
               children: [
                 Icon(
                   liked ? Icons.favorite_rounded : Icons.favorite_border_rounded,
-                  color: liked ? ThixPolicy.danger : Colors.white,
+                  color: liked ? Colors.redAccent : Colors.white,
                   size: 28,
                 ),
                 if (likeCount > 0) ...[
                   const SizedBox(width: 4),
                   Text('$likeCount',
                       style: TextStyle(
-                          color: liked ? ThixPolicy.danger : Colors.white,
+                          color: liked ? Colors.redAccent : Colors.white,
                           fontSize: 14,
                           fontWeight: FontWeight.w800)),
                 ],
@@ -845,7 +844,7 @@ class _AnimatedHeartPop extends StatelessWidget {
       scale: scale,
       child: Opacity(
         opacity: opacity.clamp(0.0, 1.0),
-        child: const Icon(Icons.favorite_rounded, color: ThixPolicy.danger, size: 140,
+        child: const Icon(Icons.favorite_rounded, color: Colors.redAccent, size: 140,
             shadows: [Shadow(color: Colors.black54, blurRadius: 12)]),
       ),
     );
@@ -918,7 +917,7 @@ class _InlineStoryAudioState extends State<_InlineStoryAudio> {
             },
             child: Container(
               padding: const EdgeInsets.all(10),
-              decoration: const BoxDecoration(color: ThixPolicy.gold, shape: BoxShape.circle),
+              decoration: const BoxDecoration(color: const Color(0xFFD4AF37), shape: BoxShape.circle),
               child: Icon(_isPlaying ? Icons.pause_rounded : Icons.play_arrow_rounded,
                   color: Colors.black, size: 20),
             ),
@@ -1223,7 +1222,7 @@ class _ViewersSheetState extends State<_ViewersSheet> {
             padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
             child: Row(
               children: [
-                const Icon(Icons.visibility_rounded, color: ThixPolicy.primary, size: 22),
+                const Icon(Icons.visibility_rounded, color: const Color(0xFF123D70), size: 22),
                 const SizedBox(width: 10),
                 Text('Vu par (${_viewers.length})',
                     style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w800, fontSize: 16)),
@@ -1235,12 +1234,12 @@ class _ViewersSheetState extends State<_ViewersSheet> {
             child: _loading
                 ? const Padding(
                     padding: EdgeInsets.all(24),
-                    child: Center(child: CircularProgressIndicator(color: ThixPolicy.primary)),
+                    child: Center(child: CircularProgressIndicator(color: const Color(0xFF123D70))),
                   )
                 : _error != null
                     ? Padding(
                         padding: const EdgeInsets.all(24),
-                        child: Text(_error!, style: const TextStyle(color: ThixPolicy.danger)),
+                        child: Text(_error!, style: const TextStyle(color: Colors.redAccent)),
                       )
                     : _viewers.isEmpty
                         ? const Padding(

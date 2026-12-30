@@ -3,7 +3,6 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
-import 'package:nyika_social/core/theme/thix_design_policy.dart';
 import 'package:nyika_social/data/models/live/audio_space_model.dart';
 import 'package:nyika_social/l10n/app_localizations.dart';
 import 'package:nyika_social/presentation/network/live/audio_space_room_screen.dart';
@@ -62,7 +61,7 @@ class AudioSpacesStrip extends ConsumerWidget {
                         const SizedBox(width: 5),
                         Text(
                           l10n.t('audio_space_live_title'),
-                          style: ThixPolicy.captionStyle.copyWith(
+                          style: const TextStyle().copyWith(
                             color: const Color(0xFF7C4DFF),
                             fontWeight: FontWeight.w800,
                             fontSize: 11,
@@ -76,12 +75,12 @@ class AudioSpacesStrip extends ConsumerWidget {
                     onTap: () => showModalBottomSheet(
                       context: context,
                       isScrollControlled: true,
-                      builder: (_) => const CreateAudioSpaceSheet(),
+                      builder: (_) => CreateAudioSpaceSheet(),
                     ),
                     child: Container(
                       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
                       decoration: BoxDecoration(
-                        color: ThixPolicy.surfaceSoft,
+                        color: const Color(0xFFF4F5F7),
                         borderRadius: BorderRadius.circular(10),
                       ),
                       child: Row(
@@ -197,24 +196,24 @@ class _CompactLiveSpaceCard extends StatelessWidget {
                     style: const TextStyle(
                       fontWeight: FontWeight.w800,
                       fontSize: 12.5,
-                      color: ThixPolicy.inkDeep,
+                      color: const Color(0xFF172033),
                     ),
                   ),
                   const SizedBox(height: 2),
                   Row(
                     children: [
-                      const Icon(Icons.people_alt_rounded, size: 11, color: ThixPolicy.textSecondary),
+                      const Icon(Icons.people_alt_rounded, size: 11, color: Colors.black54),
                       const SizedBox(width: 3),
                       Text(
                         '$count',
                         style: const TextStyle(
                           fontSize: 10.5,
                           fontWeight: FontWeight.w700,
-                          color: ThixPolicy.textSecondary,
+                          color: Colors.black54,
                         ),
                       ),
                       const SizedBox(width: 6),
-                      const Icon(Icons.mic_rounded, size: 10, color: ThixPolicy.textSecondary),
+                      const Icon(Icons.mic_rounded, size: 10, color: Colors.black54),
                       const SizedBox(width: 3),
                       Text(
                         space.hostName,
@@ -222,7 +221,7 @@ class _CompactLiveSpaceCard extends StatelessWidget {
                         overflow: TextOverflow.ellipsis,
                         style: const TextStyle(
                           fontSize: 10.5,
-                          color: ThixPolicy.textSecondary,
+                          color: Colors.black54,
                         ),
                       ),
                     ],
