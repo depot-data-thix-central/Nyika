@@ -1,8 +1,10 @@
+
 // lib/main.dart
 // NYIKA SOCIAL — Web and Mobile entry point.
 // Démarrage : Hive → Supabase → session → runApp (NetworkProHome ou /login).
 
 import 'package:flutter/material.dart';
+import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:hive_flutter/hive_flutter.dart';
 import 'package:firebase_core/firebase_core.dart';
@@ -13,6 +15,7 @@ import 'nav.dart';
 import 'firebase_options.dart';
 import 'auth/auth_controller.dart';
 import 'supabase/supabase_config.dart';
+import 'l10n/app_localizations.dart';
 
 import 'services/push_notification_service.dart';
 import 'services/notifications/app_badge_sync_service.dart';
@@ -125,6 +128,27 @@ class _NyikaSocialAppState extends State<NyikaSocialApp> {
           brightness: Brightness.light,
         ),
       ),
+
+      // ✅ CORRECTIF ÉCRAN GRIS : sans ces delegates,
+      // AppLocalizations.of(context) renvoie null et le "!" plante
+      // dans NetworkProHome → ErrorWidget gris en release.
+      localizationsDelegates: const [
+        AppLocalizations.delegate,
+        GlobalMaterialLocalizations.delegate,
+        GlobalWidgetsLocalizations.delegate,
+        GlobalCupertinoLocalizations.delegate,
+      ],
+      supportedLocales: const [
+        Locale('fr'),
+        Locale('en'),
+        Locale('es'),
+        Locale('pt'),
+        Locale('sw'),
+        Locale('ar'),
+        Locale('zh'),
+      ],
+      locale: const Locale('fr'),
+
       routerConfig: router,
     );
   }
