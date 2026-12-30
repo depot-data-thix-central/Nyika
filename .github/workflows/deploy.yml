@@ -1,9 +1,8 @@
-name: Deploy Nyika Social Web
+name: Deploy Flutter Web to GitHub Pages
 
 on:
   push:
-    branches:
-      - main
+    branches: [main]
   workflow_dispatch:
 
 permissions:
@@ -24,56 +23,44 @@ jobs:
       - name: Setup Flutter
         uses: subosito/flutter-action@v2
         with:
+          flutter-version: "3.47.9"
           channel: stable
           cache: true
+          cache-key: flutter-web-${{ runner.os }}-3.47.9-${{ hashFiles('**/pubspec.lock') }}
 
       - name: Enable Web
         run: flutter config --enable-web
 
-      - name: Install dependencies
+      - name: Get dependencies
         run: flutter pub get
 
-      - name: Generate code
+      - name: Generate code (build_runner)
         run: |
           if grep -q "build_runner" pubspec.yaml; then
             dart run build_runner build --delete-conflicting-outputs
           else
-            echo "No build_runner dependency. Skipping."
+            echo "No build_runner — skip"
           fi
 
-      - name: Verify Supabase secrets
+      - name: Check Supabase secrets
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
         run: |
-          test -n "$SUPABASE_URL" || {
-            echo "Missing SUPABASE_URL secret"
+          if [ -z "$SUPABASE_URL" ] || [ -z "$SUPABASE_ANON_KEY" ]; then
+            echo "❌ Secret SUPABASE_URL ou SUPABASE_ANON_KEY manquant."
             exit 1
-          }
-          test -n "$SUPABASE_ANON_KEY" || {
-            echo "Missing SUPABASE_ANON_KEY secret"
-            exit 1
-          }
+          fi
+          echo "✅ Secrets Supabase présents."
 
       - name: Build Web
-        env:
-          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
-          SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
         run: |
-          flutter build web \
-            --release \
-            --no-wasm-dry-run \
+          flutter build web --release \
             --base-href /Nyika/ \
-            --dart-define=SUPABASE_URL="$SUPABASE_URL" \
-            --dart-define=SUPABASE_ANON_KEY="$SUPABASE_ANON_KEY"
+            --dart-define=SUPABASE_URL=${{ secrets.SUPABASE_URL }} \
+            --dart-define=SUPABASE_ANON_KEY=${{ secrets.SUPABASE_ANON_KEY }}
 
-      - name: Verify Web output
-        run: |
-          test -f build/web/index.html
-          echo "Web build generated successfully."
-          ls -lh build/web/index.html
-
-      - name: Deploy to GitHub Pages
+      - name: Deploy to gh-pages
         uses: peaceiris/actions-gh-pages@v4
         with:
           github_token: ${{ secrets.GITHUB_TOKEN }}
