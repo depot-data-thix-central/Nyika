@@ -1,5 +1,6 @@
 // lib/app_router.dart
-// NYIKA SOCIAL — Router indépendant : Network + Chat + Calls.
+// NYIKA SOCIAL — NetworkProHome = page d'entrée principale (plein écran).
+// Aucun shell : NetworkProHome porte sa propre navigation flottante.
 
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
@@ -9,7 +10,6 @@ import 'package:nyika_social/nav.dart';
 import 'package:nyika_social/auth/auth_controller.dart';
 import 'package:nyika_social/supabase/supabase_config.dart';
 
-import 'package:nyika_social/presentation/common/nyika_social_shell.dart';
 import 'package:nyika_social/presentation/network/network_pro_home.dart';
 import 'package:nyika_social/presentation/network/messages/conversations_list.dart';
 import 'package:nyika_social/presentation/chat/chat_list_page.dart';
@@ -27,9 +27,6 @@ class AppRouter {
   static GoRouter create({
     GlobalKey<NavigatorState>? navigatorKey,
   }) {
-    // Le backend est initialisé dans main() AVANT runApp.
-    // S'il a échoué (clés manquantes), on désactive la garde d'auth
-    // pour éviter toute exception dans le redirect.
     final bool authReady = SupabaseConfig.isInitialized;
 
     return GoRouter(
@@ -92,67 +89,50 @@ class AppRouter {
           builder: (_, __) => const LoginPage(),
         ),
 
-        StatefulShellRoute.indexedStack(
-          builder: (context, state, navigationShell) {
-            return NyikaSocialShell(
-              navigationShell: navigationShell,
-            );
-          },
-          branches: [
-            // ONGLET 1 : NETWORK
-            StatefulShellBranch(
-              routes: [
-                GoRoute(
-                  path: AppRoutes.network,
-                  name: 'network',
-                  builder: (_, __) => const NetworkProHome(),
-                  routes: [
-                    GoRoute(
-                      path: 'messages',
-                      name: 'networkMessages',
-                      builder: (_, __) => const ConversationsList(),
-                    ),
-                  ],
-                ),
-              ],
-            ),
-
-            // ONGLET 2 : CHAT
-            StatefulShellBranch(
-              routes: [
-                GoRoute(
-                  path: AppRoutes.chat,
-                  name: 'chat',
-                  builder: (_, __) => const ChatListPage(),
-                  routes: [
-                    GoRoute(
-                      path: ':conversationId',
-                      name: 'chatConversation',
-                      builder: (_, state) {
-                        final id = state.pathParameters['conversationId']!;
-                        final conversation =
-                            state.extra as ChatConversation? ??
-                            ChatConversation(
-                              id: id,
-                              isGroup: false,
-                              participantIds: [],
-                              updatedAt: DateTime.now(),
-                            );
-
-                        return ThixChat.ChatScreen(
-                          conversationId: id,
-                          conversation: conversation,
-                        );
-                      },
-                    ),
-                  ],
-                ),
-              ],
+        // ═══ PAGE D'ENTRÉE PRINCIPALE : NetworkProHome, plein écran ═══
+        GoRoute(
+          path: AppRoutes.network,
+          name: 'network',
+          builder: (_, __) => const NetworkProHome(),
+          routes: [
+            GoRoute(
+              path: 'messages',
+              name: 'networkMessages',
+              builder: (_, __) => const ConversationsList(),
             ),
           ],
         ),
 
-        // APPELS
+        // ═══ CHAT (page autonome avec sa barre interne) ═══
+        GoRoute(
+          path: AppRoutes.chat,
+          name: 'chat',
+          builder: (_, __) => const ChatListPage(),
+          routes: [
+            GoRoute(
+              path: ':conversationId',
+              name: 'chatConversation',
+              builder: (_, state) {
+                final id = state.pathParameters['conversationId']!;
+                final conversation =
+                    state.extra as ChatConversation? ??
+                    ChatConversation(
+                      id: id,
+                      isGroup: false,
+                      participantIds: [],
+                      updatedAt: DateTime.now(),
+                    );
+
+                return ThixChat.ChatScreen(
+                  conversationId: id,
+                  conversation: conversation,
+                );
+              },
+            ),
+          ],
+        ),
+
+        // ═══ APPELS ═══
         GoRoute(
           path: AppRoutes.callIncoming,
           name: AppRoutes.callIncomingName,
