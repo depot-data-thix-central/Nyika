@@ -1835,7 +1835,7 @@ class _NetworkProHomeState extends ConsumerState<NetworkProHome>
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Text(
-            _t(l10n, 'nyika_feed_title', 'Fil d'actualité'),
+            _t(l10n, 'nyika_feed_title', "Fil d'actualité"),
             style: TextStyle(
               fontSize: 15,
               fontWeight: FontWeight.w800,
