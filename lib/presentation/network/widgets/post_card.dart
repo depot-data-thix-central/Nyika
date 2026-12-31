@@ -1,10 +1,13 @@
 // lib/presentation/network/widgets/post_card.dart
 //
 // PostCard — v9 NYIKA (noir/vert, compact)
-// ✅ Carte sans bordures : le fond blanc arrondi est fourni par la home
 // ✅ Accents verts (like, follow, épinglé, officiel, burst)
+// ✅ Carte sans bordures dorées (fond fourni par la home)
 // ✅ Paddings compacts (12), avatar 40, coins 16
-// ✅ « voir plus » INLINE, double-tap like ❤️, compteurs animés, appui long heure
+// ✅ « voir plus » INLINE façon Facebook
+// ✅ double-tap = like ❤️ avec burst animé
+// ✅ compteurs animés (pop à chaque changement)
+// ✅ appui long sur l'heure → date complète
 // Les parties communes sont dans post_card_parts.dart
 import 'dart:async';
 import 'package:cached_network_image/cached_network_image.dart';
@@ -134,7 +137,7 @@ class _PostCardState extends ConsumerState<PostCard> {
   @override
   void didUpdateWidget(covariant PostCard old) {
     super.didUpdateWidget(old);
-    if (old.isFollowingAuthor != widget.isFollowingAuthor) _isFollowingLocal = old.isFollowingAuthor != widget.isFollowingAuthor ? widget.isFollowingAuthor : _isFollowingLocal;
+    if (old.isFollowingAuthor != widget.isFollowingAuthor) _isFollowingLocal = widget.isFollowingAuthor;
     if (old.post.content != widget.post.content) {
       final now = DateTime.now();
       if (_lastContentUpdate == null || now.difference(_lastContentUpdate!) > PcConfig.contentDebounce) {
@@ -175,7 +178,6 @@ class _PostCardState extends ConsumerState<PostCard> {
   bool _throttleReport() => _throttle(() => _lastReportSubmit, (t) => _lastReportSubmit = t, PcConfig.reportThrottle);
   bool _throttleRepost() => _throttle(() => _lastRepostSubmit, (t) => _lastRepostSubmit = t, PcConfig.repostThrottle);
 
-  // ── Texte ──
   String _truncate(String content) {
     var t = content;
     final lines = t.split('\n');
@@ -262,7 +264,7 @@ class _PostCardState extends ConsumerState<PostCard> {
   }
 
   // ════════════════════════════════════════════════════════════════════
-  // PARSAGE RICHE : mentions / hashtags / liens (pills vertes)
+  // PARSAGE RICHE : mentions / hashtags / liens (pills verts)
   // ════════════════════════════════════════════════════════════════════
   List<InlineSpan> _parseContent(String content, TextStyle baseStyle, int depth, AppLocalizations l10n) {
     if (depth > PcConfig.maxParseDepth || content.isEmpty) return [TextSpan(text: content, style: baseStyle)];
@@ -1246,8 +1248,8 @@ class _PostCardState extends ConsumerState<PostCard> {
   // ── Badge épinglé (vert NYIKA) ──
   Widget _buildPinnedBadge(AppLocalizations l10n) {
     return Container(
-      margin: const EdgeInsets.only(bottom: 8),
-      padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+      margin: const EdgeInsets.only(bottom: 6),
+      padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 3),
       decoration: BoxDecoration(
         color: PcMono.accent.withValues(alpha: 0.12),
         borderRadius: BorderRadius.circular(8),
@@ -1486,7 +1488,7 @@ class _PostCardState extends ConsumerState<PostCard> {
           final isFollowing = isFollowingDB ?? _isFollowingLocal;
           final showContent = post.content.isNotEmpty && !pcIsGhostRepost(post);
 
-          // ✅ v9 : plus de bordures dorées — fond fourni par la carte parente
+          // ✅ v9 : plus de bordures dorées — fond fourni par la carte parente (feedCard)
           final card = Container(
             color: PcTheme.card(context),
             child: Material(
@@ -1513,33 +1515,34 @@ class _PostCardState extends ConsumerState<PostCard> {
                                   style: ThixPolicy.captionStyle.copyWith(fontSize: 11, fontWeight: FontWeight.w600, color: PcTheme.text2(context))),
                             ]),
                           ),
-                        const SizedBox(height: 10),
+                        const SizedBox(height: 8),
                         if (showContent) _buildPostContent(post, l10n),
                         if (post.isRepostCard && PcValidators.isValidId(post.repostOfId)) ...[
-                          const SizedBox(height: 10),
+                          const SizedBox(height: 8),
                           PcOriginalPostEmbed(postId: post.repostOfId!),
                         ],
                         if (!post.isRepostCard && (post.hasImages || post.hasVideos)) ...[
-                          const SizedBox(height: 10),
+                          const SizedBox(height: 8),
                           RepaintBoundary(child: _buildMedia([...post.imageUrls, ...post.videoUrls], l10n)),
                         ],
                         if (post.hasAudio && post.audioUrls.isNotEmpty) ...[
-                          const SizedBox(height: 10),
+                          const SizedBox(height: 8),
                           RepaintBoundary(child: PcAudioPlayer(audioUrl: post.audioUrls.first, duration: post.audioDurationSeconds)),
                         ],
                         if (post.postType == PostType.poll && PcValidators.isValidPollData(post.pollData)) ...[
-                          const SizedBox(height: 10),
+                          const SizedBox(height: 8),
                           _buildPollWidget(post, l10n),
                         ] else if (post.postType == PostType.challenge) ...[
-                          const SizedBox(height: 10),
+                          const SizedBox(height: 8),
                           _buildChallengeWidget(post, l10n),
                         ],
-                        const SizedBox(height: 10),
+                        const SizedBox(height: 8),
                         if (post.likesCount > 0)
                           PcLikersStack(count: post.likesCount, postId: post.id, isLikedByMe: post.isLiked, l10n: l10n),
                         _buildActionRow(post, post.isLiked, isOwner, ref, l10n),
                       ]),
                     ),
+                    // ✅ Burst ❤️ au centre (double-tap) — vert NYIKA
                     if (_loveBurst)
                       Positioned.fill(
                         child: Center(
@@ -1569,6 +1572,7 @@ class _PostCardState extends ConsumerState<PostCard> {
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
+                // ✅ Bande verte + micro si l'utilisateur est dans un Space
                 if (widget.isFirst) const PcSpaceLiveBandHost(),
                 card,
               ],
