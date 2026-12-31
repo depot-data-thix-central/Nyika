@@ -53,10 +53,14 @@ jobs:
           fi
           echo "✅ Secrets Supabase présents."
 
+      # ✅ --pwa-strategy=none : plus de service worker.
+      # C'est lui qui servait l'ancien main.dart.js depuis le cache
+      # et faisait réapparaître l'écran gris + l'ancien shell.
       - name: Build Web
         run: |
           flutter build web --release \
             --base-href /Nyika/ \
+            --pwa-strategy=none \
             --dart-define=SUPABASE_URL=${{ secrets.SUPABASE_URL }} \
             --dart-define=SUPABASE_ANON_KEY=${{ secrets.SUPABASE_ANON_KEY }}
 
