@@ -3,7 +3,7 @@ description: "NYIKA SOCIAL - Réseau social et communication professionnelle"
 publish_to: 'none'
 
 # OTA : chaque release Shorebird = version UNIQUE (ne jamais réutiliser
-# un couple version+build déjà publié). Source de vérité unique du versioning.
+# un couple version+build déjà publié). Source de vérité unique du versioning
 version:  3.6.20+45
 
 environment:
