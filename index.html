@@ -1,0 +1,125 @@
+
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <base href="/Nyika/">
+
+  <meta charset="UTF-8">
+  <meta http-equiv="X-UA-Compatible" content="IE=Edge">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+
+  <meta name="description" content="NYIKA SOCIAL — Connect, communicate and build your network.">
+  <meta name="theme-color" content="#0A2F5C">
+
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black">
+  <meta name="apple-mobile-web-app-title" content="NYIKA SOCIAL">
+  <meta name="mobile-web-app-capable" content="yes">
+
+  <title>NYIKA SOCIAL</title>
+
+  <link rel="manifest" href="manifest.json">
+
+  <style>
+    html, body {
+      height: 100%;
+      margin: 0;
+      background: #0A2F5C;
+    }
+
+    #startup {
+      position: fixed;
+      inset: 0;
+      z-index: 9999;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 16px;
+      color: #fff;
+      font-family: system-ui, sans-serif;
+      text-align: center;
+      padding: 24px;
+      box-sizing: border-box;
+    }
+
+    #startup .brand {
+      font-size: 26px;
+      font-weight: 800;
+      letter-spacing: 2px;
+    }
+
+    #startup .spinner {
+      width: 42px;
+      height: 42px;
+      border-radius: 50%;
+      border: 4px solid rgba(255,255,255,.25);
+      border-top-color: #fff;
+      animation: spin 1s linear infinite;
+    }
+
+    @keyframes spin {
+      to { transform: rotate(360deg); }
+    }
+
+    #startup-error {
+      display: none;
+      max-width: 480px;
+      background: rgba(229,9,20,.25);
+      border: 1px solid #E50914;
+      border-radius: 8px;
+      padding: 12px;
+      font-size: 13px;
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
+    }
+  </style>
+
+  <script>
+    function showStartupError(message) {
+      var error = document.getElementById('startup-error');
+      var status = document.getElementById('startup-msg');
+
+      if (error) {
+        error.style.display = 'block';
+        error.textContent = message;
+      }
+
+      if (status) {
+        status.textContent = 'NYIKA SOCIAL — Loading failed';
+      }
+    }
+
+    window.addEventListener('error', function (event) {
+      showStartupError(
+        'Startup error:\n' +
+        (event.message || 'Unknown JavaScript error')
+      );
+    }, true);
+
+    window.addEventListener('unhandledrejection', function (event) {
+      var reason = event.reason;
+      showStartupError(
+        'Async error:\n' +
+        (reason && reason.message ? reason.message : String(reason))
+      );
+    });
+
+    window.addEventListener('flutter-first-frame', function () {
+      var startup = document.getElementById('startup');
+      if (startup) startup.remove();
+    });
+  </script>
+</head>
+
+<body>
+  <div id="startup">
+    <div class="brand">NYIKA SOCIAL</div>
+    <div class="spinner"></div>
+    <div id="startup-msg">Loading NYIKA SOCIAL...</div>
+    <div id="startup-error"></div>
+  </div>
+
+  <script src="flutter_bootstrap.js" async></script>
+</body>
+</html>
