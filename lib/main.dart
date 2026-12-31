@@ -1,4 +1,3 @@
-
 // lib/main.dart
 // NYIKA SOCIAL — Web and Mobile entry point.
 // Démarrage : Hive → Supabase → session → runApp (NetworkProHome ou /login).
@@ -38,6 +37,47 @@ Future<void> firebaseMessagingBackgroundHandler(
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+
+  // ✅ Plus jamais de rectangle gris muet : toute erreur de rendu
+  // affiche son message exact, sélectionnable, à l'écran.
+  ErrorWidget.builder = (FlutterErrorDetails details) {
+    return Material(
+      color: const Color(0xFFFFF5F5),
+      child: SafeArea(
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.all(16),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Row(
+                children: [
+                  Icon(Icons.error_outline, color: Color(0xFFB71C1C)),
+                  SizedBox(width: 8),
+                  Text(
+                    'NYIKA — Erreur de rendu',
+                    style: TextStyle(
+                      color: Color(0xFFB71C1C),
+                      fontWeight: FontWeight.bold,
+                      fontSize: 16,
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 12),
+              SelectableText(
+                details.exceptionAsString(),
+                style: const TextStyle(
+                  color: Color(0xFF7F1D1D),
+                  fontSize: 12.5,
+                  height: 1.4,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  };
 
   // 1) Stockage local — nécessaire au snapshot de session.
   try {
@@ -128,10 +168,6 @@ class _NyikaSocialAppState extends State<NyikaSocialApp> {
           brightness: Brightness.light,
         ),
       ),
-
-      // ✅ CORRECTIF ÉCRAN GRIS : sans ces delegates,
-      // AppLocalizations.of(context) renvoie null et le "!" plante
-      // dans NetworkProHome → ErrorWidget gris en release.
       localizationsDelegates: const [
         AppLocalizations.delegate,
         GlobalMaterialLocalizations.delegate,
@@ -148,7 +184,6 @@ class _NyikaSocialAppState extends State<NyikaSocialApp> {
         Locale('zh'),
       ],
       locale: const Locale('fr'),
-
       routerConfig: router,
     );
   }
