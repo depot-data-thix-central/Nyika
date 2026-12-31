@@ -1,2567 +1,1581 @@
-// lib/presentation/network/widgets/post_card_parts.dart
+// lib/presentation/network/widgets/post_card.dart
 //
-// Parties communes de PostCard : config, thème, validateurs, cache, notifier
-// (compteurs réels like/commentaires), image adaptative, galerie, vidéo,
-// badges, audio, aperçu de lien, miniature vidéo, likers, boutons, réactions.
-//
-// v2.2 :
-//  ✅ FIX MINIATURES VIDÉO NOIRES :
-//     - miniature NATIVE JPEG via video_thumbnail (déjà dans le pubspec)
-//     - edge function 'video-thumbnail' conservée (Web + secours)
-//     - fallback première frame avec RETRY (plus d'abandon silencieux)
-//     - placeholder lisible (spinner / icône) au lieu du dégradé noir
-//     - maxVideoFrameFallbacks 3 → 6
-//  ✅ FIX SYNTAXE : séquences '\r\n' / '\n' restaurées dans PcValidators.
-//  ✅ PcActionBtn accepte un [labelWidget] optionnel (compteurs animés).
-//  ✅ PcAnimatedCount : compteur avec pop animé.
-//  ✅ SpaceLiveBus + PcSpaceLiveBand + PcSpaceLiveBandHost.
+// PostCard — v9 NYIKA (noir/vert, compact)
+// ✅ Carte sans bordures : le fond blanc arrondi est fourni par la home
+// ✅ Accents verts (like, follow, épinglé, officiel, burst)
+// ✅ Paddings compacts (12), avatar 40, coins 16
+// ✅ « voir plus » INLINE, double-tap like ❤️, compteurs animés, appui long heure
+// Les parties communes sont dans post_card_parts.dart
 import 'dart:async';
-import 'dart:collection';
-import 'dart:math';
-import 'dart:typed_data';
-
-import 'package:audioplayers/audioplayers.dart';
 import 'package:cached_network_image/cached_network_image.dart';
-import 'package:flutter/foundation.dart';
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
-import 'package:html/parser.dart' as html_parser;
 import 'package:supabase_flutter/supabase_flutter.dart';
-import 'package:timeago/timeago.dart' as timeago;
 import 'package:url_launcher/url_launcher.dart';
-import 'package:video_player/video_player.dart';
-import 'package:video_thumbnail/video_thumbnail.dart';
-
 import 'package:nyika_social/core/theme/thix_design_policy.dart';
 import 'package:nyika_social/features/network/data/network_service_provider.dart';
+import 'package:nyika_social/features/network/presentation/providers/feed_provider.dart';
+import 'package:nyika_social/features/network/presentation/providers/user_profile_providers.dart';
 import 'package:nyika_social/l10n/app_localizations.dart';
+import 'package:nyika_social/models/certification_tier.dart';
 import 'package:nyika_social/models/network_post.dart';
-import 'package:nyika_social/services/media_saver.dart';
+import 'package:nyika_social/presentation/certification/widgets/certification_name_badge.dart';
+import 'package:nyika_social/presentation/network/widgets/post_card_parts.dart';
+import 'package:nyika_social/presentation/network/widgets/post_share_sheet.dart';
 
-// ============================================================================
-// PALETTE + THÈME (aligné sur la home « Enterprise » : zinc + or)
-// ============================================================================
-class PcMono {
-  PcMono._();
-  static const Color accent = Color(0xFF07875A); // vert Nyika (liens, accents)
-  static const Color accentDeep = Color(0xFF045C3D);
-  static const Color accentSoft = Color(0xFF10B873);
-}
+export 'package:nyika_social/presentation/network/widgets/post_card_parts.dart' show postItemProvider, PostItemNotifier;
 
-class PcTheme {
-  PcTheme._();
-  static const Color gold = Color(0xFF10B873);
-  static const Color goldDeep = Color(0xFF07875A);
-  static bool dark(BuildContext c) => Theme.of(c).brightness == Brightness.dark;
-  static Color card(BuildContext c) => dark(c) ? const Color(0xFF151A18) : Colors.white;
-  static Color soft(BuildContext c) => dark(c) ? const Color(0xFF222A26) : const Color(0xFFEFF4F1);
-  static Color text(BuildContext c) => dark(c) ? const Color(0xFFFAFAFA) : const Color(0xFF0B1410);
-  static Color text2(BuildContext c) => dark(c) ? const Color(0xFFA1A1AA) : const Color(0xFF52525B);
-  static Color line(BuildContext c) => dark(c) ? Colors.white.withValues(alpha: 0.08) : const Color(0xFFE1EAE5);
-}
-
-class PcConfig {
-  PcConfig._();
-  static const Duration networkTimeout = Duration(seconds: 10);
-  static const Duration linkPreviewTimeout = Duration(seconds: 8);
-  static const Duration videoThumbTimeout = Duration(seconds: 5);
-  static const Duration impressionDebounce = Duration(milliseconds: 500);
-  static const Duration contentDebounce = Duration(milliseconds: 100);
-  static const Duration followThrottle = Duration(milliseconds: 800);
-  static const Duration voteThrottle = Duration(milliseconds: 800);
-  static const Duration reportThrottle = Duration(milliseconds: 1500);
-  static const Duration repostThrottle = Duration(milliseconds: 1500);
-  static const Duration likeVerifyTimeout = Duration(seconds: 6);
-  static const Duration countsTtl = Duration(seconds: 45);
-  static const Duration cacheTtl = Duration(minutes: 5);
-  static const int maxContentChars = 250;
-  static const int maxContentLines = 7;
-  static const int maxParseDepth = 6;
-  static const int maxSanitizedLength = 5000;
-  static const int maxReportDetailsLength = 500;
-  static const int maxRepostQuoteLength = 500;
-  static const int cacheMaxSize = 50;
-  static const int imageRatioCacheMax = 400;
-  static const int maxLikersFetched = 5;
-  static const int avatarFallbackSize = 256;
-  // ✅ v2.2 : 3 → 6 (moins de miniatures noires dans les feeds denses)
-  static const int maxVideoFrameFallbacks = 6;
-  static const double cardBottomBorderWidth = 1.0;
-  static const double cardFirstTopBorderWidth = 1.5;
-  static const String permalinkBase = 'https://thix.id/network/post/';
-  /// ⚠️ Nom de la table des commentaires (adapte si différent)
-  static const String commentsTable = 'post_comments';
-  // Médias : ratio réel de la photo, borné (façon Facebook)
-  static const double minImageRatio = 0.75; // 3:4 (plus haut → coupé en bas)
-  static const double maxImageRatio = 1.91; // paysage max
-  static const double videoRatio = 16 / 9;
-  static const double twoMediaRatio = 1.6;
-  static const double multiMediaRatio = 1.4;
-  static const Set<String> knownRedirectDomains = {
-    'facebook.com', 'fb.me', 'l.facebook.com', 'share.google', 'goo.gl', 'g.co',
-  };
-}
-
-class PcLog {
-  static const _tag = 'PostCard';
-  static void info(String m, [Map<String, Object?>? d]) => _log('INFO', m, d);
-  static void warn(String m, [Map<String, Object?>? d]) => _log('WARN', m, d);
-  static void error(String m, [Map<String, Object?>? d]) => _log('ERROR', m, d);
-  static void _log(String level, String m, Map<String, Object?>? d) {
-    if (!kDebugMode && level == 'INFO') return;
-    final s = d != null ? ' ${d.entries.map((e) => '${e.key}=${e.value}').join(', ')}' : '';
-    debugPrint('[$_tag][$level] $m$s');
-  }
-}
-
-// ============================================================================
-// VALIDATEURS
-// ============================================================================
-class PcValidators {
-  PcValidators._();
-
-  static final RegExp _uuid = RegExp(
-    r'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$',
-  );
-
-  static final RegExp _privateHost = RegExp(
-    r'^(localhost|127\.|0\.|10\.|192\.168\.|169\.254\.|::1$|fc00:|fd00:)',
-    caseSensitive: false,
-  );
-
-  // ✅ FIX SYNTAXE v2.1/v2.2 : '\r\n' / '\n' sont de vraies séquences d'échappement.
-  static String sanitize(String? input, {int maxLength = PcConfig.maxSanitizedLength, bool multiline = true}) {
-    if (input == null || input.trim().isEmpty) return '';
-    final doc = html_parser.parse(input);
-    var s = (doc.body?.text ?? input)
-        .replaceAll('\r\n', '\n')
-        .replaceAll('\r', '\n')
-        .replaceAll(RegExp(r'<[^>]*>'), '')
-        .replaceAll(RegExp(r'(javascript|data|vbscript):', caseSensitive: false), '')
-        .replaceAll(RegExp(r'[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]'), '');
-    if (multiline) {
-      s = s.replaceAll(RegExp(r'[ \t]+\n'), '\n').replaceAll(RegExp(r'\n{3,}'), '\n');
-    } else {
-      s = s.replaceAll(RegExp(r'\s+'), ' ');
-    }
-    s = s.trim();
-    return s.length > maxLength ? s.substring(0, maxLength) : s;
-  }
-
-  static String sanitizeLine(String? input, {int maxLength = 200}) =>
-      sanitize(input, maxLength: maxLength, multiline: false);
-
-  static bool isValidId(String? id) => id != null && _uuid.hasMatch(id);
-
-  static bool isValidUrl(String url) {
-    if (url.length > 2048) return false;
-    try {
-      final u = Uri.parse(url);
-      return (u.scheme == 'http' || u.scheme == 'https') && u.host.isNotEmpty && !u.host.contains('..');
-    } catch (_) {
-      return false;
-    }
-  }
-
-  static bool isSafeExternalFetchUrl(String url) {
-    if (!isValidUrl(url)) return false;
-    return !_privateHost.hasMatch(Uri.tryParse(url)?.host ?? '');
-  }
-
-  static bool isValidRichTextUrl(String url) => isValidUrl(url) && !url.toLowerCase().contains('javascript:');
-
-  static bool isValidPollData(Map<String, dynamic>? p) {
-    if (p == null) return false;
-    final o = p['options'];
-    if (o is! List || o.isEmpty) return false;
-    return o.every((x) => x is Map && x.containsKey('text') && x.containsKey('votes'));
-  }
-
-  static bool isKnownRedirectDomain(String url) {
-    final host = Uri.tryParse(url)?.host.toLowerCase().replaceFirst('www.', '') ?? '';
-    return PcConfig.knownRedirectDomains.any((d) => host == d || host.endsWith('.$d'));
-  }
-}
-
-// ============================================================================
-// HELPERS
-// ============================================================================
-/// Groupes : 1-2 couleur · 3 gras · 4 italique · 5 @mention · 6 #tag · 7 lien
-final RegExp kRichContentRegex = RegExp(
-  r'\{c:(#[0-9A-Fa-f]{6,8})\}([\s\S]*?)\{c\}|'
-  r'\*\*([\s\S]+?)\*\*|'
-  r'\*([\s\S]+?)\*|'
-  r'(?<![\w@])@([\p{L}\p{N}_]{1,32})|'
-  r'(?<![\w#&])#([\p{L}\p{N}_]{1,64})|'
-  r'((?:https?:\/\/|www\.)[^\s]+)',
-  unicode: true,
-);
-
-final RegExp kUrlFinder = RegExp(r'((?:https?:\/\/|www\.)[^\s]+)');
-final RegExp kUrlTrailingPunct = RegExp(r'[.,;:!?)\]]+$');
-
-String pcNormalizeUrl(String url) => url.toLowerCase().startsWith('www.') ? 'https://$url' : url;
-
-String pcPlainText(String content) {
-  var s = content.replaceAll(RegExp(r'\{c:#[0-9A-Fa-f]{6,8}\}'), '').replaceAll('{c}', '');
-  s = s.replaceAllMapped(RegExp(r'\*\*([\s\S]+?)\*\*'), (m) => m.group(1) ?? '');
-  s = s.replaceAllMapped(RegExp(r'\*([\s\S]+?)\*'), (m) => m.group(1) ?? '');
-  return s.trim();
-}
-
-/// Affiche toujours le nombre (0 inclus)
-String pcCount(int count) {
-  if (count <= 0) return '0';
-  if (count >= 1000000) return '${(count / 1000000).toStringAsFixed(1)}M';
-  if (count >= 1000) return '${(count / 1000).toStringAsFixed(1)}k';
-  return '$count';
-}
-
-bool pcIsVideoUrl(String url) {
-  try {
-    final path = Uri.parse(url).path.toLowerCase();
-    const ext = ['.mp4', '.mov', '.m4v', '.webm', '.avi', '.mkv'];
-    return ext.any(path.endsWith) || path.contains('/videos/') || path.contains('/video/');
-  } catch (_) {
-    return false;
-  }
-}
-
-String? pcSafeImageUrl(String? url) {
-  if (url == null || url.isEmpty) return null;
-  return PcValidators.isValidUrl(url) ? url : null;
-}
-
-bool pcIsGhostRepost(NetworkPost post) => post.isRepostCard && post.content.trim().toLowerCase() == 'true';
-
-String pcPostLink(String postId) => '${PcConfig.permalinkBase}$postId';
-
-String pcFullDate(DateTime dt) {
-  final d = dt.toLocal();
-  String two(int v) => v.toString().padLeft(2, '0');
-  return '${two(d.day)}/${two(d.month)}/${d.year} · ${two(d.hour)}:${two(d.minute)}';
-}
-
-String pcTr(AppLocalizations l10n, String key, String fallback) {
-  final v = l10n.t(key);
-  return (v.isEmpty || v == key) ? fallback : v;
-}
-
-bool _timeagoReady = false;
-String pcTimeAgo(BuildContext context, DateTime dt) {
-  if (!_timeagoReady) {
-    _timeagoReady = true;
-    timeago.setLocaleMessages('fr', timeago.FrMessages());
-  }
-  final code = Localizations.localeOf(context).languageCode;
-  return timeago.format(dt.toLocal(), locale: code == 'fr' ? 'fr' : 'en');
-}
-
-/// Largeur de décodage = largeur écran × densité (qualité nette)
-int pcCacheWidth(BuildContext context, {double fraction = 1}) {
-  final w = MediaQuery.sizeOf(context).width * MediaQuery.devicePixelRatioOf(context) * fraction;
-  return w.clamp(300, 1600).round();
-}
-
-void pcToast(BuildContext context, String message, {Color? bg, int seconds = 2}) {
-  if (!context.mounted) return;
-  ScaffoldMessenger.of(context)
-    ..hideCurrentSnackBar()
-    ..showSnackBar(SnackBar(
-      content: Text(message),
-      backgroundColor: bg,
-      behavior: SnackBarBehavior.floating,
-      duration: Duration(seconds: seconds),
-    ));
-}
-
-Future<void> pcCopy(BuildContext context, String text, String message) async {
-  HapticFeedback.selectionClick();
-  await Clipboard.setData(ClipboardData(text: text));
-  if (context.mounted) pcToast(context, message, seconds: 1);
-}
-
-Future<void> pcDownloadMedia(BuildContext context, String url) async {
-  if (!PcValidators.isValidUrl(url)) return;
-  HapticFeedback.selectionClick();
-  final l10n = AppLocalizations.of(context);
-  final messenger = ScaffoldMessenger.of(context);
-  final isVideo = pcIsVideoUrl(url);
-
-  if (kIsWeb) {
-    await launchUrl(Uri.parse(url), mode: LaunchMode.externalApplication);
-    return;
-  }
-
-  final progress = ValueNotifier<double>(0);
-  messenger
-    ..hideCurrentSnackBar()
-    ..showSnackBar(SnackBar(
-      duration: const Duration(minutes: 2),
-      behavior: SnackBarBehavior.floating,
-      content: ValueListenableBuilder<double>(
-        valueListenable: progress,
-        builder: (_, v, __) => Row(children: [
-          SizedBox(
-            width: 18,
-            height: 18,
-            child: CircularProgressIndicator(strokeWidth: 2, value: v > 0 ? v : null, color: Colors.white),
-          ),
-          const SizedBox(width: 12),
-          Expanded(
-            child: Text('${pcTr(l10n, 'post_downloading', 'Téléchargement…')}${v > 0 ? ' ${(v * 100).round()}%' : ''}'),
-          ),
-        ]),
-      ),
-    ));
-
-  final result = await MediaSaver.save(url, isVideo: isVideo, onProgress: (v) => progress.value = v);
-  messenger.hideCurrentSnackBar();
-  progress.dispose();
-
-  final ok = result == MediaSaveResult.saved;
-  final msg = switch (result) {
-    MediaSaveResult.saved => pcTr(l10n, 'post_download_saved', 'Enregistré dans votre galerie'),
-    MediaSaveResult.denied => pcTr(l10n, 'post_download_denied', "Autorisez l'accès aux photos dans les réglages"),
-    _ => pcTr(l10n, 'post_download_failed', 'Impossible de télécharger'),
-  };
-  messenger.showSnackBar(SnackBar(
-    content: Text(msg),
-    backgroundColor: ok ? ThixPolicy.success : ThixPolicy.danger,
-    behavior: SnackBarBehavior.floating,
-    duration: const Duration(seconds: 2),
-  ));
-}
-
-// ============================================================================
-// CACHE
-// ============================================================================
-class _CacheEntry<T> {
-  final T value;
-  final DateTime timestamp;
-  _CacheEntry(this.value) : timestamp = DateTime.now();
-}
-
-/// Compteurs réels lus en base (likes + commentaires)
-class PcCounts {
-  final int likes;
-  final int comments;
-  final DateTime at;
-  PcCounts(this.likes, this.comments) : at = DateTime.now();
-  bool get fresh => DateTime.now().difference(at) < PcConfig.countsTtl;
-}
-
-class PcCache {
-  PcCache._();
-  static final PcCache instance = PcCache._();
-
-  final LinkedHashMap<String, _CacheEntry<List<String>>> _likers = LinkedHashMap();
-  final LinkedHashMap<String, _CacheEntry<Map<String, dynamic>>> _linkPreviews = LinkedHashMap();
-  final LinkedHashMap<String, _CacheEntry<String>> _videoThumbs = LinkedHashMap();
-  final Map<String, double> _imageRatios = {};
-  final Map<String, bool> optimisticLikes = {};
-  final Map<String, int> optimisticLikeCounts = {};
-  final Map<String, bool> optimisticSaves = {};
-  final Map<String, bool> optimisticReposts = {};
-  final Map<String, int> optimisticRepostCounts = {};
-  final Map<String, PcCounts> counts = {};
-
-  /// postId → code de réaction (like, love, haha, wow, fire)
-  final Map<String, String> myReactions = {};
-
-  List<String>? getLikers(String id) => _get(_likers, id);
-  void setLikers(String id, List<String> v) => _set(_likers, id, v);
-  Map<String, dynamic>? getLinkPreview(String url) => _get(_linkPreviews, url);
-  void setLinkPreview(String url, Map<String, dynamic> d) => _set(_linkPreviews, url, d);
-  String? getVideoThumb(String url) => _get(_videoThumbs, url);
-  void setVideoThumb(String url, String t) => _set(_videoThumbs, url, t);
-  double? getImageRatio(String url) => _imageRatios[url];
-  void setImageRatio(String url, double r) {
-    if (_imageRatios.length >= PcConfig.imageRatioCacheMax) _imageRatios.remove(_imageRatios.keys.first);
-    _imageRatios[url] = r;
-  }
-
-  void setCounts(String postId, int likes, int comments) {
-    if (counts.length > 300) counts.remove(counts.keys.first);
-    counts[postId] = PcCounts(likes, comments);
-  }
-
-  T? _get<T>(LinkedHashMap<String, _CacheEntry<T>> map, String key) {
-    final e = map[key];
-    if (e == null) return null;
-    if (DateTime.now().difference(e.timestamp) > PcConfig.cacheTtl) {
-      map.remove(key);
-      return null;
-    }
-    map.remove(key);
-    map[key] = e;
-    return e.value;
-  }
-
-  void _set<T>(LinkedHashMap<String, _CacheEntry<T>> map, String key, T value) {
-    if (map.length >= PcConfig.cacheMaxSize) map.remove(map.keys.first);
-    map[key] = _CacheEntry(value);
-  }
-}
-
-// ============================================================================
-// RÉACTIONS (appui long sur ⚡)
-// ============================================================================
-const List<MapEntry<String, String>> pcReactions = [
-  MapEntry('like', '👍'),
-  MapEntry('love', '❤️'),
-  MapEntry('haha', '😂'),
-  MapEntry('wow', '😮'),
-  MapEntry('fire', '🔥'),
-];
-
-String? pcReactionEmoji(String? code) {
-  if (code == null) return null;
-  for (final r in pcReactions) {
-    if (r.key == code) return r.value;
-  }
-  return null;
-}
-
-class PcReactionPicker {
-  PcReactionPicker._();
-  static Future<String?> show(BuildContext context, Rect anchor) {
-    return showGeneralDialog<String>(
-      context: context,
-      barrierDismissible: true,
-      barrierLabel: 'reactions',
-      barrierColor: Colors.black12,
-      transitionDuration: const Duration(milliseconds: 170),
-      pageBuilder: (ctx, _, __) {
-        final size = MediaQuery.sizeOf(ctx);
-        final w = pcReactions.length * 52.0 + 16;
-        final double left = anchor.left.clamp(8.0, max(8.0, size.width - w - 8)).toDouble();
-        final double top = max(anchor.top - 66, 48.0).toDouble();
-        return Stack(children: [Positioned(left: left, top: top, child: const _ReactionPill())]);
-      },
-      transitionBuilder: (ctx, anim, _, child) => FadeTransition(
-        opacity: anim,
-        child: ScaleTransition(
-          scale: CurvedAnimation(parent: anim, curve: Curves.easeOutBack),
-          alignment: Alignment.bottomLeft,
-          child: child,
-        ),
-      ),
-    );
-  }
-}
-
-class _ReactionPill extends StatelessWidget {
-  const _ReactionPill();
-  @override
-  Widget build(BuildContext context) {
-    return Material(
-      color: PcTheme.card(context),
-      elevation: 10,
-      shadowColor: Colors.black38,
-      borderRadius: BorderRadius.circular(32),
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
-        child: Row(mainAxisSize: MainAxisSize.min, children: [
-          for (final r in pcReactions)
-            GestureDetector(
-              behavior: HitTestBehavior.opaque,
-              onTap: () {
-                HapticFeedback.selectionClick();
-                Navigator.of(context).pop(r.key);
-              },
-              child: SizedBox(
-                width: 52,
-                height: 48,
-                child: Center(child: Text(r.value, style: const TextStyle(fontSize: 30))),
-              ),
-            ),
-        ]),
-      ),
-    );
-  }
-}
-
-// ============================================================================
-// POST ORIGINAL D'UN REPOST
-// ============================================================================
-final _originalPostProvider = FutureProvider.autoDispose.family<NetworkPost?, String>((ref, postId) async {
-  ref.keepAlive();
-  try {
-    return await ref.read(networkServiceProvider).getPostById(postId).timeout(PcConfig.networkTimeout);
-  } catch (e) {
-    PcLog.warn('original post load failed', {'postId': postId, 'error': '$e'});
-    return null;
-  }
-});
-
-// ============================================================================
-// STATE NOTIFIER — compteurs RÉELS (lus en base) + like optimiste
-// ============================================================================
-final postItemProvider = StateNotifierProvider.autoDispose<PostItemNotifier, NetworkPost>(
-  (ref) => throw UnimplementedError('postItemProvider doit être surchargé par PostCard'),
-);
-
-class PostItemNotifier extends StateNotifier<NetworkPost> {
-  PostItemNotifier(NetworkPost post, this.ref) : super(post) {
-    final c = PcCache.instance;
-    var liked = post.isLiked;
-    var likes = post.likesCount;
-    var comments = post.commentsCount;
-    var saved = post.isSaved;
-    var reposted = post.isReposted;
-    var reposts = post.repostsCount;
-
-    final hasOptLike = c.optimisticLikes.containsKey(post.id);
-    if (hasOptLike) {
-      liked = c.optimisticLikes[post.id]!;
-      likes = c.optimisticLikeCounts[post.id] ?? likes;
-    }
-    final cn = c.counts[post.id];
-    if (cn != null) {
-      likes = cn.likes;
-      comments = cn.comments;
-    }
-    if (liked && likes < 1) likes = 1;
-    if (c.optimisticSaves.containsKey(post.id)) saved = c.optimisticSaves[post.id]!;
-    if (c.optimisticReposts.containsKey(post.id)) {
-      reposted = c.optimisticReposts[post.id]!;
-      reposts = c.optimisticRepostCounts[post.id] ?? reposts;
-    }
-
-    state = state.copyWith(
-      isLiked: liked,
-      likesCount: likes,
-      commentsCount: comments,
-      isSaved: saved,
-      isReposted: reposted,
-      repostsCount: reposts,
-    );
-
-    if (_isAuthenticated && !hasOptLike) _verifyLikeStatusFromServer(post.id);
-    refreshCounts();
-  }
-
-  final Ref ref;
-  bool _likeBusy = false;
-  bool _isDisposed = false;
+class PostCard extends ConsumerStatefulWidget {
+  final NetworkPost post;
+  final String currentProfileId;
+  final VoidCallback? onLike;
+  final VoidCallback? onComment;
+  final VoidCallback? onTap;
+  final VoidCallback? onShare;
+  final VoidCallback? onRefresh;
+  final VoidCallback? onPin;
+  final VoidCallback? onEdit;
+  final VoidCallback? onDelete;
+  final VoidCallback? onSave;
+  final bool isFollowingAuthor;
+  final VoidCallback? onFollow;
+  final bool isFirst;
+  const PostCard({
+    super.key,
+    required this.post,
+    required this.currentProfileId,
+    this.onLike,
+    this.onComment,
+    this.onTap,
+    this.onShare,
+    this.onRefresh,
+    this.onPin,
+    this.onEdit,
+    this.onDelete,
+    this.onSave,
+    this.isFollowingAuthor = false,
+    this.onFollow,
+    this.isFirst = false,
+  });
 
   @override
-  void dispose() {
-    _isDisposed = true;
-    super.dispose();
-  }
+  ConsumerState<PostCard> createState() => _PostCardState();
+}
+
+class _PostCardState extends ConsumerState<PostCard> {
+  late final List<Override> _overrides;
+  WidgetRef? _innerRef;
+
+  bool _isReposting = false;
+  bool _isExpanded = false;
+  bool _pollVoteBusy = false;
+  final _quoteController = TextEditingController();
+  bool _isFollowingLocal = false;
+  bool _followBusy = false;
+  DateTime? _lastFollowTap;
+  DateTime? _lastVoteTap;
+  DateTime? _lastReportSubmit;
+  DateTime? _lastRepostSubmit;
+  bool _impressionRegistered = false;
+  Timer? _impressionDebounce;
+  DateTime? _lastContentUpdate;
+
+  bool _loveBurst = false;
+  Timer? _burstTimer;
+
+  final GlobalKey _likeKey = GlobalKey();
+
+  List<InlineSpan>? _cachedFullSpans;
+  List<InlineSpan>? _cachedTruncatedSpans;
+  List<List<InlineSpan>>? _cachedParagraphSpans;
+  bool _isMultiParagraph = false;
+  bool _isTruncatable = false;
+  String _displayContent = '';
+  String? _previewUrl;
+  final List<GestureRecognizer> _recognizers = [];
+  String? _parsedKey;
+
+  static const Map<String, PcBadgeStyle> _badgeStyles = {
+    'urgent': PcBadgeStyle(Color(0xFFE53935), Icons.priority_high_rounded, pulse: true),
+    'alert': PcBadgeStyle(Color(0xFFD84315), Icons.warning_amber_rounded, pulse: true),
+    'flash': PcBadgeStyle(Color(0xFFF57C00), Icons.bolt_rounded),
+    'important': PcBadgeStyle(Color(0xFFF9A825), Icons.error_outline_rounded),
+    'info': PcBadgeStyle(Color(0xFF1E88E5), Icons.info_outline_rounded),
+    'new': PcBadgeStyle(Color(0xFF43A047), Icons.fiber_new_rounded),
+    'official': PcBadgeStyle(PcMono.accent, Icons.verified_rounded),
+    'event': PcBadgeStyle(Color(0xFF8E24AA), Icons.celebration_rounded),
+    'promo': PcBadgeStyle(Color(0xFF00897B), Icons.local_offer_rounded),
+    'reminder': PcBadgeStyle(Color(0xFF3949AB), Icons.alarm_rounded),
+  };
 
   bool get _isAuthenticated => Supabase.instance.client.auth.currentUser != null;
 
-  Future<int?> _count(String table, String col, String postId) async {
-    try {
-      final res = await Supabase.instance.client
-          .from(table)
-          .select(col)
-          .eq('post_id', postId)
-          .count(CountOption.exact)
-          .timeout(PcConfig.networkTimeout);
-      return res.count;
-    } catch (e) {
-      PcLog.warn('count failed', {'table': table, 'error': '$e'});
-      return null;
-    }
-  }
-
-  /// ✅ Lit les VRAIS compteurs en base (post_likes + table commentaires).
-  Future<void> refreshCounts({bool force = false}) async {
-    if (_isDisposed) return;
-    final id = state.id;
-    final cached = PcCache.instance.counts[id];
-    if (!force && cached != null && cached.fresh) return;
-
-    final results = await Future.wait<int?>([
-      _count('post_likes', 'post_id', id),
-      _count(PcConfig.commentsTable, 'id', id),
-    ]);
-    if (_isDisposed) return;
-
-    final likes = results[0];
-    final comments = results[1];
-    if (likes == null && comments == null) return;
-
-    var l = _likeBusy ? state.likesCount : (likes ?? state.likesCount);
-    if (state.isLiked && l < 1) l = 1;
-    final cm = comments ?? state.commentsCount;
-
-    if (l != state.likesCount || cm != state.commentsCount) {
-      state = state.copyWith(likesCount: l, commentsCount: cm);
-    }
-    PcCache.instance.setCounts(id, l, cm);
-    PcCache.instance.optimisticLikeCounts[id] = l;
-  }
-
-  Future<void> _verifyLikeStatusFromServer(String postId) async {
-    final uid = Supabase.instance.client.auth.currentUser?.id;
-    if (uid == null) return;
-    try {
-      final res = await Supabase.instance.client
-          .from('post_likes')
-          .select('post_id')
-          .eq('post_id', postId)
-          .eq('user_id', uid)
-          .maybeSingle()
-          .timeout(PcConfig.likeVerifyTimeout);
-      if (_isDisposed || _likeBusy) return;
-
-      final reallyLiked = res != null;
-      if (reallyLiked != state.isLiked) {
-        var n = state.likesCount;
-        if (reallyLiked && n < 1) n = 1;
-        state = state.copyWith(isLiked: reallyLiked, likesCount: n);
-      } else if (reallyLiked && state.likesCount < 1) {
-        state = state.copyWith(likesCount: 1);
-      }
-      PcCache.instance.optimisticLikes[postId] = reallyLiked;
-      PcCache.instance.optimisticLikeCounts[postId] = state.likesCount;
-
-      if (reallyLiked && !PcCache.instance.myReactions.containsKey(postId)) {
-        try {
-          final r = await Supabase.instance.client
-              .from('post_reactions')
-              .select('reaction')
-              .eq('post_id', postId)
-              .eq('user_id', uid)
-              .maybeSingle()
-              .timeout(PcConfig.likeVerifyTimeout);
-          final code = r?['reaction']?.toString();
-          if (code != null && pcReactionEmoji(code) != null && !_isDisposed) {
-            PcCache.instance.myReactions[postId] = code;
-            state = state.copyWith(isLiked: true);
-          }
-        } catch (_) {}
-      }
-    } catch (e) {
-      PcLog.warn('verifyLikeStatus failed', {'postId': postId, 'error': '$e'});
-    }
-  }
-
-  Future<void> toggleLike() async {
-    if (_likeBusy || !_isAuthenticated || _isDisposed) return;
-    _likeBusy = true;
-    final id = state.id;
-    final wasLiked = state.isLiked;
-    final oldCount = state.likesCount;
-    final newLiked = !wasLiked;
-    final newCount = wasLiked ? (oldCount - 1).clamp(0, 1 << 30) : oldCount + 1;
-
-    state = state.copyWith(isLiked: newLiked, likesCount: newCount);
-    PcCache.instance.optimisticLikes[id] = newLiked;
-    PcCache.instance.optimisticLikeCounts[id] = newCount;
-    PcCache.instance.setCounts(id, newCount, state.commentsCount);
-
-    if (wasLiked) {
-      PcCache.instance.myReactions.remove(id);
-      _deleteReaction(id);
-    }
-
-    var failed = false;
-    try {
-      final service = ref.read(networkServiceProvider);
-      try {
-        final result = await service.togglePostLike(id).timeout(PcConfig.networkTimeout);
-        if (_isDisposed) return;
-        state = state.copyWith(isLiked: result.liked);
-        PcCache.instance.optimisticLikes[id] = result.liked;
-      } catch (_) {
-        if (_isDisposed) return;
-        if (wasLiked) {
-          await service.unlikePost(id).timeout(PcConfig.networkTimeout);
-        } else {
-          await service.likePost(id).timeout(PcConfig.networkTimeout);
-        }
-      }
-    } catch (e) {
-      failed = true;
-      PcLog.error('toggleLike failed', {'postId': id});
-      if (!_isDisposed) {
-        state = state.copyWith(isLiked: wasLiked, likesCount: oldCount);
-        PcCache.instance.optimisticLikes[id] = wasLiked;
-        PcCache.instance.optimisticLikeCounts[id] = oldCount;
-        PcCache.instance.setCounts(id, oldCount, state.commentsCount);
-      }
-    } finally {
-      if (!_isDisposed) _likeBusy = false;
-    }
-    if (!_isDisposed && !failed) await refreshCounts(force: true);
-  }
-
-  /// Réaction (👍 ❤️ 😂 😮 🔥) : like le post si besoin + enregistre la réaction
-  Future<void> react(String code) async {
-    if (!_isAuthenticated || _isDisposed || pcReactionEmoji(code) == null) return;
-    final id = state.id;
-    PcCache.instance.myReactions[id] = code;
-    if (!state.isLiked) await toggleLike();
-
-    final uid = Supabase.instance.client.auth.currentUser?.id;
-    if (uid == null) return;
-    try {
-      await Supabase.instance.client
-          .from('post_reactions')
-          .upsert({'post_id': id, 'user_id': uid, 'reaction': code}, onConflict: 'post_id,user_id')
-          .timeout(PcConfig.networkTimeout);
-    } catch (e) {
-      PcLog.warn('react save failed (table post_reactions ?)', {'error': '$e'});
-    }
-  }
-
-  Future<void> _deleteReaction(String postId) async {
-    final uid = Supabase.instance.client.auth.currentUser?.id;
-    if (uid == null) return;
-    try {
-      await Supabase.instance.client
-          .from('post_reactions')
-          .delete()
-          .eq('post_id', postId)
-          .eq('user_id', uid)
-          .timeout(PcConfig.networkTimeout);
-    } catch (_) {}
-  }
-
-  Future<void> toggleSave() async {
-    if (!_isAuthenticated || _isDisposed) return;
-    final was = state.isSaved;
-    final newSaved = !was;
-    state = state.copyWith(isSaved: newSaved);
-    PcCache.instance.optimisticSaves[state.id] = newSaved;
-    try {
-      final service = ref.read(networkServiceProvider);
-      if (was) {
-        await service.unsavePost(state.id).timeout(PcConfig.networkTimeout);
-      } else {
-        await service.savePost(state.id).timeout(PcConfig.networkTimeout);
-      }
-    } catch (e) {
-      PcLog.error('toggleSave failed', {'postId': state.id});
-      if (!_isDisposed) {
-        state = state.copyWith(isSaved: was);
-        PcCache.instance.optimisticSaves[state.id] = was;
-      }
-    }
-  }
-
-  void updateContent(String content) {
-    if (!_isDisposed) state = state.copyWith(content: PcValidators.sanitize(content));
-  }
-
-  void incrementRepost() {
-    if (_isDisposed) return;
-    final n = state.repostsCount + 1;
-    state = state.copyWith(repostsCount: n, isReposted: true);
-    PcCache.instance.optimisticReposts[state.id] = true;
-    PcCache.instance.optimisticRepostCounts[state.id] = n;
-  }
-}
-
-// ============================================================================
-// ANIMATION « POP » (pulse du ⚡ au like)
-// ============================================================================
-class PcPop extends StatefulWidget {
-  final bool active;
-  final Widget child;
-  const PcPop({super.key, required this.active, required this.child});
   @override
-  State<PcPop> createState() => _PcPopState();
-}
-
-class _PcPopState extends State<PcPop> with SingleTickerProviderStateMixin {
-  late final AnimationController _c = AnimationController(vsync: this, duration: const Duration(milliseconds: 340));
-  late final Animation<double> _scale = TweenSequence<double>([
-    TweenSequenceItem(tween: Tween(begin: 1.0, end: 1.4).chain(CurveTween(curve: Curves.easeOut)), weight: 40),
-    TweenSequenceItem(tween: Tween(begin: 1.4, end: 1.0).chain(CurveTween(curve: Curves.easeIn)), weight: 60),
-  ]).animate(_c);
+  void initState() {
+    super.initState();
+    _isFollowingLocal = widget.isFollowingAuthor;
+    _overrides = [postItemProvider.overrideWith((ref) => PostItemNotifier(widget.post, ref))];
+    WidgetsBinding.instance.addPostFrameCallback((_) => _registerImpression(widget.post.id));
+  }
 
   @override
-  void didUpdateWidget(covariant PcPop old) {
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final key = '${Localizations.localeOf(context)}_${PcTheme.dark(context)}';
+    if (_parsedKey != key) {
+      _parsedKey = key;
+      _cacheParsedContent();
+    }
+  }
+
+  @override
+  void didUpdateWidget(covariant PostCard old) {
     super.didUpdateWidget(old);
-    if (widget.active && !old.active) _c.forward(from: 0);
-  }
-
-  @override
-  void dispose() {
-    _c.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) => ScaleTransition(scale: _scale, child: widget.child);
-}
-
-// ============================================================================
-// ✅ COMPTEUR ANIMÉ (pop à chaque changement de valeur)
-// ============================================================================
-class PcAnimatedCount extends StatelessWidget {
-  final int count;
-  final Color color;
-  final double fontSize;
-  const PcAnimatedCount({
-    super.key,
-    required this.count,
-    required this.color,
-    this.fontSize = 12.5,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    return AnimatedSwitcher(
-      duration: const Duration(milliseconds: 180),
-      transitionBuilder: (child, anim) => ScaleTransition(
-        scale: anim,
-        child: FadeTransition(opacity: anim, child: child),
-      ),
-      child: Text(
-        pcCount(count),
-        key: ValueKey<int>(count),
-        style: ThixPolicy.labelStyle.copyWith(
-          fontSize: fontSize,
-          fontWeight: FontWeight.w600,
-          color: color,
-        ),
-      ),
-    );
-  }
-}
-
-// ============================================================================
-// IMAGE ADAPTATIVE — ratio réel de la photo (façon Facebook)
-// ============================================================================
-class PcAdaptiveImage extends StatefulWidget {
-  final String url;
-  final int cacheWidth;
-  final VoidCallback? onTap;
-  const PcAdaptiveImage({super.key, required this.url, required this.cacheWidth, this.onTap});
-  @override
-  State<PcAdaptiveImage> createState() => _PcAdaptiveImageState();
-}
-
-class _PcAdaptiveImageState extends State<PcAdaptiveImage> {
-  late CachedNetworkImageProvider _provider;
-  ImageStream? _stream;
-  ImageStreamListener? _listener;
-  double? _ratio;
-  bool _error = false;
-
-  @override
-  void initState() {
-    super.initState();
-    _ratio = PcCache.instance.getImageRatio(widget.url);
-    _resolve();
-  }
-
-  @override
-  void didUpdateWidget(covariant PcAdaptiveImage old) {
-    super.didUpdateWidget(old);
-    if (old.url != widget.url) {
-      _detach();
-      _ratio = PcCache.instance.getImageRatio(widget.url);
-      _error = false;
-      _resolve();
-    }
-  }
-
-  void _resolve() {
-    _provider = CachedNetworkImageProvider(widget.url, maxWidth: widget.cacheWidth);
-    final stream = _provider.resolve(ImageConfiguration.empty);
-    _listener = ImageStreamListener(
-      (info, _) {
-        final w = info.image.width;
-        final h = info.image.height;
-        if (w <= 0 || h <= 0) return;
-        final r = w / h;
-        PcCache.instance.setImageRatio(widget.url, r);
-        if (mounted && (_ratio == null || (r - _ratio!).abs() > 0.01)) setState(() => _ratio = r);
-      },
-      onError: (_, __) {
-        if (mounted) setState(() => _error = true);
-      },
-    );
-    stream.addListener(_listener!);
-    _stream = stream;
-  }
-
-  void _detach() {
-    if (_stream != null && _listener != null) _stream!.removeListener(_listener!);
-    _stream = null;
-    _listener = null;
-  }
-
-  @override
-  void dispose() {
-    _detach();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final soft = PcTheme.soft(context);
-    if (_error) {
-      return AspectRatio(
-        aspectRatio: 1,
-        child: Container(color: soft, child: Icon(Icons.broken_image_outlined, color: PcTheme.text2(context))),
-      );
-    }
-    final ratio = (_ratio ?? 1.0).clamp(PcConfig.minImageRatio, PcConfig.maxImageRatio).toDouble();
-    return GestureDetector(
-      onTap: widget.onTap,
-      child: AspectRatio(
-        aspectRatio: ratio,
-        child: Image(
-          image: _provider,
-          fit: BoxFit.cover,
-          alignment: Alignment.topCenter,
-          filterQuality: FilterQuality.medium,
-          gaplessPlayback: true,
-          frameBuilder: (ctx, child, frame, sync) {
-            if (sync) return child;
-            return Stack(fit: StackFit.expand, children: [
-              Container(color: soft),
-              AnimatedOpacity(
-                opacity: frame == null ? 0 : 1,
-                duration: const Duration(milliseconds: 160),
-                child: child,
-              ),
-              if (frame == null)
-                const Center(
-                  child: SizedBox(width: 22, height: 22, child: CircularProgressIndicator(strokeWidth: 2, color: PcMono.accent)),
-                ),
-            ]);
-          },
-        ),
-      ),
-    );
-  }
-}
-
-// ============================================================================
-// POST ORIGINAL (embed d'un repost)
-// ============================================================================
-class PcOriginalPostEmbed extends ConsumerWidget {
-  final String postId;
-  const PcOriginalPostEmbed({super.key, required this.postId});
-
-  BoxDecoration _box(BuildContext c) => BoxDecoration(
-        color: PcTheme.soft(c),
-        borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: PcTheme.line(c)),
-      );
-
-  @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    final async = ref.watch(_originalPostProvider(postId));
-    return async.when(
-      loading: () => Container(
-        height: 90,
-        decoration: _box(context),
-        child: const Center(
-          child: SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2, color: PcMono.accent)),
-        ),
-      ),
-      error: (_, __) => _unavailable(context),
-      data: (o) => o == null ? _unavailable(context) : _card(context, o),
-    );
-  }
-
-  Widget _unavailable(BuildContext context) {
-    final l10n = AppLocalizations.of(context);
-    return Container(
-      padding: const EdgeInsets.all(12),
-      decoration: _box(context),
-      child: Row(children: [
-        Icon(Icons.info_outline_rounded, color: PcTheme.text2(context), size: 18),
-        const SizedBox(width: 8),
-        Expanded(
-          child: Text(
-            pcTr(l10n, 'post_original_unavailable', "Ce post n'est plus disponible"),
-            style: ThixPolicy.captionStyle.copyWith(color: PcTheme.text2(context)),
-          ),
-        ),
-      ]),
-    );
-  }
-
-  Widget _card(BuildContext context, NetworkPost original) {
-    final l10n = AppLocalizations.of(context);
-    final name = PcValidators.sanitizeLine(original.authorName, maxLength: 100);
-    final avatar = pcSafeImageUrl(original.authorAvatar);
-    final content = PcValidators.sanitize(pcPlainText(original.content), maxLength: 600);
-    final media = <String>[
-      ...original.imageUrls.where(PcValidators.isValidUrl),
-      ...original.videoUrls.where(PcValidators.isValidUrl),
-    ];
-
-    return GestureDetector(
-      behavior: HitTestBehavior.opaque,
-      onTap: () {
-        if (!PcValidators.isValidId(original.id)) return;
-        HapticFeedback.selectionClick();
-        context.push('/network/comments/${original.id}');
-      },
-      child: Container(
-        padding: const EdgeInsets.all(12),
-        decoration: _box(context),
-        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          Row(children: [
-            GestureDetector(
-              onTap: () {
-                if (!PcValidators.isValidId(original.userId)) return;
-                HapticFeedback.selectionClick();
-                context.push('/network/profile/${original.userId}');
-              },
-              child: Container(
-                width: 28,
-                height: 28,
-                decoration: BoxDecoration(shape: BoxShape.circle, color: PcTheme.soft(context)),
-                child: ClipOval(
-                  child: avatar != null
-                      ? CachedNetworkImage(imageUrl: avatar, fit: BoxFit.cover, memCacheWidth: 120)
-                      : Icon(Icons.person_rounded, size: 15, color: PcTheme.text2(context)),
-                ),
-              ),
-            ),
-            const SizedBox(width: 8),
-            Expanded(
-              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                Text(
-                  name.isEmpty ? pcTr(l10n, 'post_user_fallback', 'Utilisateur') : name,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: ThixPolicy.titleStyle.copyWith(fontSize: 13, fontWeight: FontWeight.bold, color: PcTheme.text(context)),
-                ),
-                Text(
-                  pcTimeAgo(context, original.createdAt),
-                  style: ThixPolicy.captionStyle.copyWith(fontSize: 10.5, color: PcTheme.text2(context)),
-                ),
-              ]),
-            ),
-          ]),
-          if (content.isNotEmpty) ...[
-            const SizedBox(height: 10),
-            Text(
-              content,
-              maxLines: 5,
-              overflow: TextOverflow.ellipsis,
-              style: ThixPolicy.bodyStyle.copyWith(fontSize: 13.5, height: 1.4, color: PcTheme.text(context)),
-            ),
-          ],
-          if (media.isNotEmpty) ...[
-            const SizedBox(height: 10),
-            _media(context, media),
-          ],
-        ]),
-      ),
-    );
-  }
-
-  Widget _media(BuildContext context, List<String> urls) {
-    final first = urls.first;
-    final imageOnly = urls.where((u) => !pcIsVideoUrl(u)).toList();
-    final extra = urls.length - 1;
-    Widget tile;
-    if (pcIsVideoUrl(first)) {
-      tile = PcVideoThumbTile(
-        videoUrl: first,
-        onTap: () {
-          HapticFeedback.mediumImpact();
-          Navigator.of(context).push(MaterialPageRoute(builder: (_) => PcFullScreenVideoPlayer(videoUrl: first)));
-        },
-      );
-    } else {
-      tile = GestureDetector(
-        onTap: () {
-          HapticFeedback.mediumImpact();
-          Navigator.of(context).push(MaterialPageRoute(
-            builder: (_) => PcFullScreenGallery(
-              imageUrls: imageOnly,
-              initialIndex: imageOnly.indexOf(first).clamp(0, imageOnly.length - 1),
-            ),
-          ));
-        },
-        child: CachedNetworkImage(
-          imageUrl: first,
-          fit: BoxFit.cover,
-          alignment: Alignment.topCenter,
-          memCacheWidth: pcCacheWidth(context),
-          placeholder: (_, __) => Container(color: PcTheme.soft(context)),
-          errorWidget: (_, __, ___) => Container(
-            color: PcTheme.soft(context),
-            child: Icon(Icons.broken_image_outlined, color: PcTheme.text2(context)),
-          ),
-        ),
-      );
-    }
-    return ClipRRect(
-      borderRadius: BorderRadius.circular(12),
-      child: SizedBox(
-        height: 190,
-        width: double.infinity,
-        child: Stack(fit: StackFit.expand, children: [
-          tile,
-          if (extra > 0)
-            Positioned(
-              right: 8,
-              bottom: 8,
-              child: Container(
-                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                decoration: BoxDecoration(color: Colors.black.withValues(alpha: 0.6), borderRadius: BorderRadius.circular(10)),
-                child: Text('+$extra',
-                    style: ThixPolicy.captionStyle.copyWith(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 12)),
-              ),
-            ),
-        ]),
-      ),
-    );
-  }
-}
-
-// ============================================================================
-// BOUTON ROND SUR LES MÉDIAS
-// ============================================================================
-class PcMediaChipButton extends StatelessWidget {
-  final IconData icon;
-  final VoidCallback onTap;
-  final String semanticsLabel;
-  const PcMediaChipButton({super.key, required this.icon, required this.onTap, required this.semanticsLabel});
-
-  @override
-  Widget build(BuildContext context) {
-    return Semantics(
-      button: true,
-      label: semanticsLabel,
-      child: GestureDetector(
-        behavior: HitTestBehavior.opaque,
-        onTap: onTap,
-        child: Container(
-          width: 30,
-          height: 30,
-          decoration: BoxDecoration(
-            color: Colors.black.withValues(alpha: 0.5),
-            shape: BoxShape.circle,
-            border: Border.all(color: Colors.white.withValues(alpha: 0.35)),
-          ),
-          child: Icon(icon, size: 16, color: Colors.white),
-        ),
-      ),
-    );
-  }
-}
-
-// ============================================================================
-// GALERIE PLEIN ÉCRAN — qualité ORIGINALE
-// ============================================================================
-class PcFullScreenGallery extends StatefulWidget {
-  final List<String> imageUrls;
-  final int initialIndex;
-  const PcFullScreenGallery({super.key, required this.imageUrls, required this.initialIndex});
-  @override
-  State<PcFullScreenGallery> createState() => _PcFullScreenGalleryState();
-}
-
-class _PcFullScreenGalleryState extends State<PcFullScreenGallery> {
-  late final PageController _controller;
-  late int _index;
-
-  @override
-  void initState() {
-    super.initState();
-    _index = widget.imageUrls.isEmpty ? 0 : widget.initialIndex.clamp(0, widget.imageUrls.length - 1);
-    _controller = PageController(initialPage: _index);
-  }
-
-  @override
-  void dispose() {
-    _controller.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final l10n = AppLocalizations.of(context);
-    final total = widget.imageUrls.length;
-    final current = total == 0 ? null : widget.imageUrls[_index];
-    return Scaffold(
-      backgroundColor: Colors.black,
-      appBar: AppBar(
-        backgroundColor: Colors.black,
-        elevation: 0,
-        iconTheme: const IconThemeData(color: Colors.white),
-        title: total > 1 ? Text('${_index + 1} / $total', style: const TextStyle(color: Colors.white, fontSize: 14)) : null,
-        actions: [
-          if (current != null) ...[
-            IconButton(
-              tooltip: pcTr(l10n, 'post_copy_link', 'Copier le lien'),
-              icon: const Icon(Icons.link_rounded),
-              onPressed: () => pcCopy(context, current, pcTr(l10n, 'post_link_copied', 'Lien copié')),
-            ),
-            IconButton(
-              tooltip: pcTr(l10n, 'post_download_photo', 'Télécharger la photo'),
-              icon: const Icon(Icons.download_rounded),
-              onPressed: () => pcDownloadMedia(context, current),
-            ),
-          ],
-        ],
-      ),
-      body: PageView.builder(
-        controller: _controller,
-        itemCount: total,
-        onPageChanged: (i) => setState(() => _index = i),
-        itemBuilder: (_, index) => InteractiveViewer(
-          minScale: 1,
-          maxScale: 5,
-          child: Center(
-            child: CachedNetworkImage(
-              imageUrl: widget.imageUrls[index],
-              fit: BoxFit.contain,
-              filterQuality: FilterQuality.high,
-              fadeInDuration: const Duration(milliseconds: 120),
-              placeholder: (_, __) => const Center(child: CircularProgressIndicator(color: Colors.white)),
-              errorWidget: (_, __, ___) => const Icon(Icons.broken_image_outlined, color: Colors.white54, size: 48),
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-// ============================================================================
-// LECTEUR VIDÉO PLEIN ÉCRAN
-// ============================================================================
-class PcFullScreenVideoPlayer extends StatefulWidget {
-  final String videoUrl;
-  const PcFullScreenVideoPlayer({super.key, required this.videoUrl});
-  @override
-  State<PcFullScreenVideoPlayer> createState() => _PcFullScreenVideoPlayerState();
-}
-
-class _PcFullScreenVideoPlayerState extends State<PcFullScreenVideoPlayer> {
-  VideoPlayerController? _controller;
-  bool _initialized = false;
-  bool _hasError = false;
-  bool _showControls = true;
-  Timer? _hideTimer;
-
-  @override
-  void initState() {
-    super.initState();
-    _init();
-  }
-
-  Future<void> _init() async {
-    final uri = Uri.tryParse(widget.videoUrl);
-    if (uri == null || !PcValidators.isValidUrl(widget.videoUrl)) {
-      setState(() => _hasError = true);
-      return;
-    }
-    final c = VideoPlayerController.networkUrl(uri, videoPlayerOptions: VideoPlayerOptions(mixWithOthers: false));
-    _controller = c;
-    try {
-      await c.initialize();
-      if (!mounted) return;
-      await c.setLooping(false);
-      await c.play();
-      if (!mounted) return;
-      setState(() => _initialized = true);
-      _scheduleHide();
-    } catch (e) {
-      PcLog.error('video init failed', {'error': '$e'});
-      if (mounted) setState(() => _hasError = true);
-    }
-  }
-
-  @override
-  void dispose() {
-    _hideTimer?.cancel();
-    _controller?.dispose();
-    super.dispose();
-  }
-
-  void _scheduleHide() {
-    _hideTimer?.cancel();
-    _hideTimer = Timer(const Duration(seconds: 3), () {
-      if (mounted && (_controller?.value.isPlaying ?? false)) setState(() => _showControls = false);
-    });
-  }
-
-  void _toggleControls() {
-    setState(() => _showControls = !_showControls);
-    if (_showControls) _scheduleHide();
-  }
-
-  Future<void> _togglePlay() async {
-    final c = _controller;
-    if (c == null || !_initialized) return;
-    HapticFeedback.selectionClick();
-    final v = c.value;
-    final ended = v.duration > Duration.zero && v.position >= v.duration;
-    if (v.isPlaying) {
-      await c.pause();
-      _hideTimer?.cancel();
-    } else {
-      if (ended) await c.seekTo(Duration.zero);
-      await c.play();
-      _scheduleHide();
-    }
-  }
-
-  String _fmt(Duration d) {
-    final m = d.inMinutes.remainder(60).toString().padLeft(2, '0');
-    final s = d.inSeconds.remainder(60).toString().padLeft(2, '0');
-    return d.inHours > 0 ? '${d.inHours}:$m:$s' : '$m:$s';
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final l10n = AppLocalizations.of(context);
-    return Scaffold(
-      backgroundColor: Colors.black,
-      extendBodyBehindAppBar: true,
-      appBar: AppBar(
-        backgroundColor: Colors.transparent,
-        elevation: 0,
-        iconTheme: const IconThemeData(color: Colors.white),
-        actions: [
-          IconButton(
-            tooltip: pcTr(l10n, 'post_download_video', 'Télécharger la vidéo'),
-            icon: const Icon(Icons.download_rounded),
-            onPressed: () => pcDownloadMedia(context, widget.videoUrl),
-          ),
-        ],
-      ),
-      body: _body(l10n),
-    );
-  }
-
-  Widget _body(AppLocalizations l10n) {
-    if (_hasError) {
-      return Center(
-        child: Padding(
-          padding: const EdgeInsets.all(24),
-          child: Column(mainAxisSize: MainAxisSize.min, children: [
-            const Icon(Icons.error_outline_rounded, color: Colors.white70, size: 40),
-            const SizedBox(height: 12),
-            Text(pcTr(l10n, 'post_video_error', 'Impossible de lire cette vidéo'),
-                textAlign: TextAlign.center, style: const TextStyle(color: Colors.white70, fontSize: 14)),
-          ]),
-        ),
-      );
-    }
-    final c = _controller;
-    if (!_initialized || c == null) return const Center(child: CircularProgressIndicator(color: Colors.white));
-    return GestureDetector(
-      behavior: HitTestBehavior.opaque,
-      onTap: _toggleControls,
-      child: Stack(fit: StackFit.expand, children: [
-        Center(
-          child: AspectRatio(
-            aspectRatio: c.value.aspectRatio == 0 ? 16 / 9 : c.value.aspectRatio,
-            child: VideoPlayer(c),
-          ),
-        ),
-        ValueListenableBuilder<VideoPlayerValue>(
-          valueListenable: c,
-          builder: (context, value, _) {
-            final ended = value.duration > Duration.zero && value.position >= value.duration;
-            final showCenter = _showControls || !value.isPlaying;
-            return Stack(fit: StackFit.expand, children: [
-              if (value.isBuffering) const Center(child: CircularProgressIndicator(color: Colors.white)),
-              if (showCenter && !value.isBuffering)
-                Center(
-                  child: GestureDetector(
-                    onTap: _togglePlay,
-                    child: Container(
-                      padding: const EdgeInsets.all(14),
-                      decoration: BoxDecoration(color: Colors.black.withValues(alpha: 0.55), shape: BoxShape.circle),
-                      child: Icon(
-                        ended ? Icons.replay_rounded : (value.isPlaying ? Icons.pause_rounded : Icons.play_arrow_rounded),
-                        color: Colors.white,
-                        size: 44,
-                      ),
-                    ),
-                  ),
-                ),
-              if (_showControls)
-                Positioned(
-                  left: 16,
-                  right: 16,
-                  bottom: 24,
-                  child: SafeArea(
-                    top: false,
-                    child: Column(mainAxisSize: MainAxisSize.min, children: [
-                      VideoProgressIndicator(
-                        c,
-                        allowScrubbing: true,
-                        padding: const EdgeInsets.symmetric(vertical: 8),
-                        colors: const VideoProgressColors(
-                          playedColor: Colors.white,
-                          bufferedColor: Colors.white38,
-                          backgroundColor: Colors.white24,
-                        ),
-                      ),
-                      Row(children: [
-                        Text(_fmt(value.position), style: const TextStyle(color: Colors.white, fontSize: 12)),
-                        const Spacer(),
-                        Text(_fmt(value.duration), style: const TextStyle(color: Colors.white70, fontSize: 12)),
-                      ]),
-                    ]),
-                  ),
-                ),
-            ]);
-          },
-        ),
-      ]),
-    );
-  }
-}
-
-// ============================================================================
-// BADGES PREMIUM
-// ============================================================================
-class PcBadgeStyle {
-  final Color color;
-  final IconData icon;
-  final bool pulse;
-  const PcBadgeStyle(this.color, this.icon, {this.pulse = false});
-}
-
-class PcStaticBadgeChip extends StatelessWidget {
-  final PcBadgeStyle style;
-  final String label;
-  const PcStaticBadgeChip({super.key, required this.style, required this.label});
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
-      decoration: BoxDecoration(
-        color: style.color,
-        borderRadius: BorderRadius.circular(ThixPolicy.rSm),
-        boxShadow: [BoxShadow(color: style.color.withValues(alpha: 0.35), blurRadius: 10, offset: const Offset(0, 3))],
-      ),
-      child: Row(mainAxisSize: MainAxisSize.min, children: [
-        Icon(style.icon, size: 15, color: Colors.white),
-        const SizedBox(width: 7),
-        Text(label,
-            style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w900, fontSize: 13, letterSpacing: 0.9, height: 1)),
-      ]),
-    );
-  }
-}
-
-class PcPulsingBadge extends StatefulWidget {
-  final PcBadgeStyle style;
-  final String label;
-  const PcPulsingBadge({super.key, required this.style, required this.label});
-  @override
-  State<PcPulsingBadge> createState() => _PcPulsingBadgeState();
-}
-
-class _PcPulsingBadgeState extends State<PcPulsingBadge> with SingleTickerProviderStateMixin {
-  late final AnimationController _ctrl;
-  late final Animation<double> _scale;
-  late final Animation<double> _glow;
-
-  @override
-  void initState() {
-    super.initState();
-    _ctrl = AnimationController(vsync: this, duration: const Duration(milliseconds: 950));
-    _scale = Tween<double>(begin: 1.0, end: 1.06).chain(CurveTween(curve: Curves.easeInOut)).animate(_ctrl);
-    _glow = Tween<double>(begin: 0.25, end: 0.6).chain(CurveTween(curve: Curves.easeInOut)).animate(_ctrl);
-    _ctrl.repeat(reverse: true);
-  }
-
-  @override
-  void dispose() {
-    _ctrl.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return AnimatedBuilder(
-      animation: _ctrl,
-      builder: (context, _) => Container(
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
-        decoration: BoxDecoration(
-          color: widget.style.color,
-          borderRadius: BorderRadius.circular(ThixPolicy.rSm),
-          boxShadow: [
-            BoxShadow(color: widget.style.color.withValues(alpha: _glow.value), blurRadius: 14, spreadRadius: 1, offset: const Offset(0, 2)),
-          ],
-        ),
-        child: Transform.scale(
-          scale: _scale.value,
-          child: Row(mainAxisSize: MainAxisSize.min, children: [
-            Icon(widget.style.icon, size: 15, color: Colors.white),
-            const SizedBox(width: 7),
-            Text(widget.label,
-                style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w900, fontSize: 13, letterSpacing: 0.9, height: 1)),
-          ]),
-        ),
-      ),
-    );
-  }
-}
-
-// ============================================================================
-// BOUTON D'ACTION (tap + appui long + emoji de réaction + labelWidget)
-// ============================================================================
-class PcActionBtn extends StatelessWidget {
-  const PcActionBtn({
-    super.key,
-    required this.icon,
-    this.label = '',
-    required this.color,
-    required this.onTap,
-    this.onLongPress,
-    this.iconWidget,
-    this.semanticsLabel,
-    this.labelWidget,
-  });
-
-  final IconData icon;
-  final String label;
-  final Color color;
-  final VoidCallback? onTap;
-  final VoidCallback? onLongPress;
-  final Widget? iconWidget;
-  final String? semanticsLabel;
-  final Widget? labelWidget;
-
-  @override
-  Widget build(BuildContext context) {
-    return Semantics(
-      button: true,
-      label: semanticsLabel ?? label,
-      child: GestureDetector(
-        onTap: onTap,
-        onLongPress: onLongPress,
-        behavior: HitTestBehavior.opaque,
-        child: Padding(
-          padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 4),
-          child: Row(mainAxisSize: MainAxisSize.min, children: [
-            iconWidget ?? Icon(icon, size: 22, color: color),
-            if (labelWidget != null) ...[
-              const SizedBox(width: 4),
-              labelWidget!,
-            ] else if (label.isNotEmpty) ...[
-              const SizedBox(width: 4),
-              Text(label, style: ThixPolicy.labelStyle.copyWith(fontSize: 12.5, fontWeight: FontWeight.w600, color: color)),
-            ],
-          ]),
-        ),
-      ),
-    );
-  }
-}
-
-// ============================================================================
-// AUDIO
-// ============================================================================
-class PcAudioPlayer extends StatefulWidget {
-  final String audioUrl;
-  final int? duration;
-  const PcAudioPlayer({super.key, required this.audioUrl, this.duration});
-  @override
-  State<PcAudioPlayer> createState() => _PcAudioPlayerState();
-}
-
-class _PcAudioPlayerState extends State<PcAudioPlayer> {
-  final AudioPlayer _player = AudioPlayer();
-  bool _isPlaying = false;
-  Duration _duration = Duration.zero;
-  Duration _position = Duration.zero;
-  double _speed = 1.0;
-  bool _valid = false;
-  StreamSubscription<PlayerState>? _s1;
-  StreamSubscription<Duration>? _s2;
-  StreamSubscription<Duration>? _s3;
-
-  @override
-  void initState() {
-    super.initState();
-    _valid = PcValidators.isValidUrl(widget.audioUrl);
-    if (_valid) {
-      _player.setSourceUrl(widget.audioUrl);
-      _s1 = _player.onPlayerStateChanged.listen((s) {
-        if (mounted) setState(() => _isPlaying = s == PlayerState.playing);
-      });
-      _s2 = _player.onDurationChanged.listen((d) {
-        if (mounted) setState(() => _duration = d);
-      });
-      _s3 = _player.onPositionChanged.listen((p) {
-        if (mounted) setState(() => _position = p);
-      });
-    }
-  }
-
-  @override
-  void dispose() {
-    _s1?.cancel();
-    _s2?.cancel();
-    _s3?.cancel();
-    _player.dispose();
-    super.dispose();
-  }
-
-  void _cycleSpeed() {
-    setState(() {
-      _speed = _speed == 1.0 ? 1.5 : (_speed == 1.5 ? 2.0 : 1.0);
-      _player.setPlaybackRate(_speed);
-    });
-    HapticFeedback.selectionClick();
-  }
-
-  String _fmt(Duration d) {
-    final m = d.inMinutes.remainder(60).toString().padLeft(2, '0');
-    final s = d.inSeconds.remainder(60).toString().padLeft(2, '0');
-    return '$m:$s';
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    if (!_valid) return const SizedBox.shrink();
-    final l10n = AppLocalizations.of(context);
-    final progress = _duration.inMilliseconds > 0 ? _position.inMilliseconds / _duration.inMilliseconds : 0.0;
-    final remaining = _duration - _position;
-    final t2 = PcTheme.text2(context);
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
-      decoration: BoxDecoration(
-        color: PcTheme.soft(context),
-        borderRadius: BorderRadius.circular(20),
-        border: Border.all(color: PcTheme.line(context)),
-      ),
-      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-        Row(children: [
-          Container(
-            padding: const EdgeInsets.all(8),
-            decoration: const BoxDecoration(gradient: LinearGradient(colors: [PcMono.accentSoft, PcMono.accent]), shape: BoxShape.circle),
-            child: const Icon(Icons.graphic_eq_rounded, color: Colors.white, size: 18),
-          ),
-          const SizedBox(width: 10),
-          Text(pcTr(l10n, 'post_voice_note', 'Note vocale'),
-              style: ThixPolicy.labelStyle.copyWith(fontWeight: FontWeight.bold, color: PcTheme.text(context), fontSize: 12)),
-          const Spacer(),
-          if (_duration.inSeconds > 0)
-            Text(_fmt(_duration), style: ThixPolicy.captionStyle.copyWith(color: t2, fontWeight: FontWeight.bold)),
-        ]),
-        const SizedBox(height: 12),
-        Row(children: [
-          GestureDetector(
-            onTap: () {
-              if (_isPlaying) {
-                _player.pause();
-              } else {
-                _player.play(UrlSource(widget.audioUrl));
-              }
-              HapticFeedback.lightImpact();
-            },
-            child: Container(
-              width: 44,
-              height: 44,
-              decoration: BoxDecoration(
-                gradient: const LinearGradient(colors: [PcMono.accentSoft, PcMono.accent]),
-                shape: BoxShape.circle,
-                boxShadow: [BoxShadow(color: PcMono.accent.withValues(alpha: 0.3), blurRadius: 8, offset: const Offset(0, 2))],
-              ),
-              child: Icon(_isPlaying ? Icons.pause_rounded : Icons.play_arrow_rounded, color: Colors.white, size: 24),
-            ),
-          ),
-          const SizedBox(width: 14),
-          Expanded(
-            child: LayoutBuilder(
-              builder: (context, cons) => GestureDetector(
-                onTapDown: (d) {
-                  final p = d.localPosition.dx / cons.maxWidth;
-                  if (p >= 0 && p <= 1 && _duration.inMilliseconds > 0) {
-                    _player.seek(Duration(milliseconds: (_duration.inMilliseconds * p).round()));
-                  }
-                },
-                child: CustomPaint(size: const Size(double.infinity, 32), painter: _WaveformPainter(progress: progress, color: PcMono.accent)),
-              ),
-            ),
-          ),
-          const SizedBox(width: 10),
-          GestureDetector(
-            onTap: _cycleSpeed,
-            child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-              decoration: BoxDecoration(
-                color: PcMono.accent.withValues(alpha: 0.12),
-                borderRadius: BorderRadius.circular(8),
-              ),
-              child: Text('${_speed}x',
-                  style: ThixPolicy.captionStyle.copyWith(color: PcMono.accent, fontWeight: FontWeight.bold, fontSize: 11)),
-            ),
-          ),
-        ]),
-        const SizedBox(height: 8),
-        Row(children: [
-          Text(_fmt(_position), style: ThixPolicy.captionStyle.copyWith(color: t2, fontSize: 10)),
-          const Spacer(),
-          Text('-${_fmt(remaining.isNegative ? Duration.zero : remaining)}',
-              style: ThixPolicy.captionStyle.copyWith(color: t2, fontSize: 10)),
-        ]),
-      ]),
-    );
-  }
-}
-
-class _WaveformPainter extends CustomPainter {
-  final double progress;
-  final Color color;
-  _WaveformPainter({required this.progress, required this.color});
-  static const int _bars = 40;
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    final bw = size.width / (_bars * 1.5);
-    final sp = bw * 0.5;
-    final on = Paint()..color = color;
-    final off = Paint()..color = color.withValues(alpha: 0.3);
-    for (var i = 0; i < _bars; i++) {
-      final x = i * (bw + sp);
-      final hp = (sin(i * 0.5) * 0.3 + 0.5 + (i % 3) * 0.1).clamp(0.2, 0.9);
-      final bh = size.height * hp;
-      final y = (size.height - bh) / 2;
-      canvas.drawRRect(
-        RRect.fromRectAndRadius(Rect.fromLTWH(x, y, bw, bh), Radius.circular(bw / 2)),
-        (i / _bars) <= progress ? on : off,
-      );
-    }
-  }
-
-  @override
-  bool shouldRepaint(covariant _WaveformPainter old) => old.progress != progress;
-}
-
-// ============================================================================
-// APERÇU DE LIEN — hauteur STABLE, jamais de double image
-// ============================================================================
-class PcLinkPreview extends StatefulWidget {
-  final String url;
-  final bool hasMedia;
-  const PcLinkPreview({super.key, required this.url, this.hasMedia = false});
-  @override
-  State<PcLinkPreview> createState() => _PcLinkPreviewState();
-}
-
-class _PcLinkPreviewState extends State<PcLinkPreview> {
-  Map<String, dynamic>? _data;
-
-  String get _domain => Uri.tryParse(widget.url)?.host.replaceFirst('www.', '') ?? '';
-
-  String get _favicon {
-    final host = Uri.tryParse(widget.url)?.host ?? '';
-    return 'https://www.google.com/s2/favicons?domain=$host&sz=${PcConfig.avatarFallbackSize}';
-  }
-
-  String? get _ytId {
-    final u = Uri.tryParse(widget.url);
-    if (u == null) return null;
-    final host = u.host.toLowerCase().replaceFirst('www.', '').replaceFirst('m.', '');
-    String? id;
-    if (host == 'youtu.be') {
-      id = u.pathSegments.isNotEmpty ? u.pathSegments.first : null;
-    } else if (host == 'youtube.com' || host == 'music.youtube.com') {
-      id = u.queryParameters['v'];
-      if (id == null && u.pathSegments.length >= 2 && const ['shorts', 'embed', 'live'].contains(u.pathSegments[0])) {
-        id = u.pathSegments[1];
+    if (old.isFollowingAuthor != widget.isFollowingAuthor) _isFollowingLocal = old.isFollowingAuthor != widget.isFollowingAuthor ? widget.isFollowingAuthor : _isFollowingLocal;
+    if (old.post.content != widget.post.content) {
+      final now = DateTime.now();
+      if (_lastContentUpdate == null || now.difference(_lastContentUpdate!) > PcConfig.contentDebounce) {
+        _lastContentUpdate = now;
+        _cacheParsedContent();
       }
     }
-    if (id != null && RegExp(r'^[A-Za-z0-9_-]{6,15}$').hasMatch(id)) return id;
-    return null;
-  }
-
-  String? get _ytThumb => _ytId == null ? null : 'https://i.ytimg.com/vi/$_ytId/hqdefault.jpg';
-
-  @override
-  void initState() {
-    super.initState();
-    _load();
-  }
-
-  Future<void> _load() async {
-    if (!PcValidators.isSafeExternalFetchUrl(widget.url)) return;
-    final cached = PcCache.instance.getLinkPreview(widget.url);
-    if (cached != null) {
-      _data = cached;
-      return;
-    }
-    try {
-      final r = await Supabase.instance.client.functions
-          .invoke('link-preview', body: <String, dynamic>{'url': widget.url}).timeout(PcConfig.linkPreviewTimeout);
-      if (r.data is Map) {
-        final d = Map<String, dynamic>.from(r.data as Map);
-        PcCache.instance.setLinkPreview(widget.url, d);
-        if (mounted) setState(() => _data = d);
-      }
-    } catch (_) {
-      PcLog.warn('LinkPreview fetch failed');
-    }
-  }
-
-  Future<void> _open() async {
-    final uri = Uri.parse(widget.url);
-    if (await canLaunchUrl(uri)) await launchUrl(uri, mode: LaunchMode.externalApplication);
-  }
-
-  BoxDecoration _deco(BuildContext c) => BoxDecoration(
-        color: PcTheme.soft(c),
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: PcTheme.line(c)),
-      );
-
-  Widget _faviconBox() => Container(
-        color: PcMono.accent.withValues(alpha: 0.08),
-        alignment: Alignment.center,
-        child: CachedNetworkImage(
-          imageUrl: _favicon,
-          width: 32,
-          height: 32,
-          fit: BoxFit.contain,
-          errorWidget: (_, __, ___) => const Icon(Icons.link_rounded, color: PcMono.accent, size: 26),
-        ),
-      );
-
-  @override
-  Widget build(BuildContext context) {
-    if (_domain.isEmpty) return const SizedBox.shrink();
-    final l10n = AppLocalizations.of(context);
-    var title = PcValidators.sanitizeLine(_data?['title']?.toString() ?? '', maxLength: 300);
-    final desc = PcValidators.sanitizeLine(_data?['description']?.toString() ?? '', maxLength: 500);
-    final og = pcSafeImageUrl(_data?['image']?.toString());
-    final yt = _ytThumb;
-    if (title.isEmpty) title = yt != null ? 'YouTube' : _domain;
-    return GestureDetector(
-      onTap: _open,
-      onLongPress: () => pcCopy(context, widget.url, pcTr(l10n, 'post_link_copied', 'Lien copié')),
-      child: (yt != null && !widget.hasMedia)
-          ? _big(context, title, og ?? yt)
-          : _compact(context, title, desc, widget.hasMedia ? null : (og ?? yt)),
-    );
-  }
-
-  Widget _domainRow(BuildContext c) => Row(children: [
-        Icon(Icons.link_rounded, size: 14, color: PcTheme.text2(c)),
-        const SizedBox(width: 6),
-        Expanded(
-          child: Text(_domain,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: ThixPolicy.captionStyle.copyWith(color: PcTheme.text2(c), fontSize: 12, fontWeight: FontWeight.w600)),
-        ),
-      ]);
-
-  Widget _big(BuildContext c, String title, String image) {
-    return Container(
-      decoration: _deco(c),
-      clipBehavior: Clip.antiAlias,
-      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-        AspectRatio(
-          aspectRatio: 16 / 9,
-          child: Stack(fit: StackFit.expand, children: [
-            CachedNetworkImage(
-              imageUrl: image,
-              fit: BoxFit.cover,
-              memCacheWidth: pcCacheWidth(c),
-              placeholder: (_, __) => Container(color: PcMono.accentDeep),
-              errorWidget: (_, __, ___) => _faviconBox(),
-            ),
-            Center(
-              child: Container(
-                padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 10),
-                decoration: BoxDecoration(color: const Color(0xFFE53935), borderRadius: BorderRadius.circular(14)),
-                child: const Icon(Icons.play_arrow_rounded, color: Colors.white, size: 30),
-              ),
-            ),
-          ]),
-        ),
-        SizedBox(
-          height: 66,
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(14, 10, 14, 8),
-            child: Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
-              Text(title,
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
-                  style: ThixPolicy.titleStyle.copyWith(color: PcTheme.text(c), fontWeight: FontWeight.bold, fontSize: 14, height: 1.25)),
-              _domainRow(c),
-            ]),
-          ),
-        ),
-      ]),
-    );
-  }
-
-  Widget _compact(BuildContext c, String title, String desc, String? image) {
-    return Container(
-      height: 92,
-      decoration: _deco(c),
-      clipBehavior: Clip.antiAlias,
-      child: Row(children: [
-        SizedBox(
-          width: 92,
-          height: 92,
-          child: image != null
-              ? CachedNetworkImage(imageUrl: image, fit: BoxFit.cover, memCacheWidth: 300, errorWidget: (_, __, ___) => _faviconBox())
-              : _faviconBox(),
-        ),
-        Expanded(
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 12),
-            child: Column(mainAxisAlignment: MainAxisAlignment.center, crossAxisAlignment: CrossAxisAlignment.start, children: [
-              Text(title,
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
-                  style: ThixPolicy.titleStyle.copyWith(color: PcTheme.text(c), fontWeight: FontWeight.bold, fontSize: 13.5, height: 1.25)),
-              if (desc.isNotEmpty) ...[
-                const SizedBox(height: 2),
-                Text(desc,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: ThixPolicy.bodySmallStyle.copyWith(color: PcTheme.text2(c), fontSize: 12)),
-              ],
-              const SizedBox(height: 4),
-              _domainRow(c),
-            ]),
-          ),
-        ),
-      ]),
-    );
-  }
-}
-
-// ============================================================================
-// MINIATURE VIDÉO (remplit son parent)
-// ✅ v2.2 : miniature NATIVE (video_thumbnail) → plus jamais d'écran noir
-// ============================================================================
-class PcVideoThumbTile extends StatefulWidget {
-  final String videoUrl;
-  final double? width;
-  final double? height;
-  final VoidCallback onTap;
-  const PcVideoThumbTile({super.key, required this.videoUrl, this.width, this.height, required this.onTap});
-  @override
-  State<PcVideoThumbTile> createState() => _PcVideoThumbTileState();
-}
-
-class _PcVideoThumbTileState extends State<PcVideoThumbTile> {
-  static int _activeFrameReaders = 0;
-
-  String? _thumbnailUrl;
-  Uint8List? _thumbBytes; // ✅ miniature native JPEG
-  VideoPlayerController? _frameController;
-  bool _frameReady = false;
-  bool _countedActive = false;
-  bool _loadingThumb = true; // ✅ spinner pendant la génération
-  Duration? _duration;
-  Timer? _retryTimer; // ✅ retry si slots lecteurs occupés
-
-  @override
-  void initState() {
-    super.initState();
-    _loadThumbnail();
   }
 
   @override
   void dispose() {
-    _retryTimer?.cancel();
-    _frameController?.dispose();
-    if (_countedActive && _activeFrameReaders > 0) _activeFrameReaders--;
+    _disposeRecognizers();
+    _quoteController.dispose();
+    _impressionDebounce?.cancel();
+    _burstTimer?.cancel();
     super.dispose();
   }
 
-  // ── 1) Miniature NATIVE (Android/iOS) : extrait un vrai JPEG de la vidéo ──
-  Future<Uint8List?> _nativeThumb() async {
-    try {
-      return await VideoThumbnail.thumbnailData(
-        video: widget.videoUrl,
-        imageFormat: ImageFormat.JPEG,
-        maxWidth: 640,
-        quality: 75,
-      ).timeout(const Duration(seconds: 10));
-    } catch (e) {
-      PcLog.warn('Native thumbnail failed', {'error': '$e'});
-      return null;
-    }
-  }
-
-  // ── 2) Edge function (Web + secours mobile) ──
-  Future<String?> _edgeThumb() async {
-    try {
-      final r = await Supabase.instance.client.functions
-          .invoke('video-thumbnail', body: <String, dynamic>{'video_url': widget.videoUrl})
-          .timeout(PcConfig.videoThumbTimeout);
-      final data = r.data;
-      return data is Map ? pcSafeImageUrl(data['thumbnail_url']?.toString()) : null;
-    } catch (_) {
-      PcLog.warn('Video thumbnail (server) failed');
-      return null;
-    }
-  }
-
-  Future<void> _loadThumbnail() async {
-    // 0) Cache mémoire
-    final cached = PcCache.instance.getVideoThumb(widget.videoUrl);
-    if (cached != null) {
-      if (mounted) setState(() => _thumbnailUrl = cached);
-      if (mounted) setState(() => _loadingThumb = false);
-      return;
-    }
-
-    if (!PcValidators.isSafeExternalFetchUrl(widget.videoUrl)) {
-      if (mounted) setState(() => _loadingThumb = false);
-      return;
-    }
-
-    // 1) NATIF (mobile) : fiable, rapide, aucune dépendance serveur
-    if (!kIsWeb) {
-      final bytes = await _nativeThumb();
-      if (bytes != null && bytes.isNotEmpty && mounted) {
-        setState(() {
-          _thumbBytes = bytes;
-          _loadingThumb = false;
-        });
-        return;
-      }
-    }
-
-    // 2) Edge function
-    final url = await _edgeThumb();
-    if (url != null && mounted) {
-      PcCache.instance.setVideoThumb(widget.videoUrl, url);
-      setState(() {
-        _thumbnailUrl = url;
-        _loadingThumb = false;
-      });
-      return;
-    }
-
-    // 3) Première frame via video_player (avec retries)
-    await _loadFirstFrame();
-    if (mounted) setState(() => _loadingThumb = false);
-  }
-
-  // ── 3) Fallback première frame — ✅ AVEC RETRY (plus d'abandon silencieux) ──
-  Future<void> _loadFirstFrame({int attempt = 0}) async {
-    if (!mounted || _frameController != null) return;
-
-    if (_activeFrameReaders >= PcConfig.maxVideoFrameFallbacks) {
-      // ✅ FIX v2.2 : au lieu de rester noir pour toujours, on réessaie
-      if (attempt < 4) {
-        _retryTimer?.cancel();
-        _retryTimer = Timer(const Duration(milliseconds: 1200), () => _loadFirstFrame(attempt: attempt + 1));
-      }
-      return;
-    }
-
-    final uri = Uri.tryParse(widget.videoUrl);
-    if (uri == null || !PcValidators.isValidUrl(widget.videoUrl)) return;
-
-    _activeFrameReaders++;
-    _countedActive = true;
-    final c = VideoPlayerController.networkUrl(uri, videoPlayerOptions: VideoPlayerOptions(mixWithOthers: true));
-    _frameController = c;
-    try {
-      await c.initialize().timeout(const Duration(seconds: 12));
-      await c.setVolume(0);
-      await c.seekTo(const Duration(milliseconds: 300));
-      if (!mounted) return;
-      setState(() {
-        _frameReady = true;
-        _duration = c.value.duration;
-      });
-    } catch (_) {
-      PcLog.warn('Video first frame failed');
+  void _disposeRecognizers() {
+    for (final r in _recognizers) {
       try {
-        await c.dispose();
+        r.dispose();
       } catch (_) {}
-      if (_frameController == c) _frameController = null;
-      // ✅ libère le slot immédiatement en cas d'échec
-      if (_countedActive && _activeFrameReaders > 0) {
-        _activeFrameReaders--;
-        _countedActive = false;
+    }
+    _recognizers.clear();
+  }
+
+  bool _throttle(DateTime? Function() get, void Function(DateTime) set, Duration window) {
+    final now = DateTime.now();
+    final last = get();
+    if (last != null && now.difference(last) < window) return false;
+    set(now);
+    return true;
+  }
+
+  bool _throttleFollow() => _throttle(() => _lastFollowTap, (t) => _lastFollowTap = t, PcConfig.followThrottle);
+  bool _throttleVote() => _throttle(() => _lastVoteTap, (t) => _lastVoteTap = t, PcConfig.voteThrottle);
+  bool _throttleReport() => _throttle(() => _lastReportSubmit, (t) => _lastReportSubmit = t, PcConfig.reportThrottle);
+  bool _throttleRepost() => _throttle(() => _lastRepostSubmit, (t) => _lastRepostSubmit = t, PcConfig.repostThrottle);
+
+  // ── Texte ──
+  String _truncate(String content) {
+    var t = content;
+    final lines = t.split('\n');
+    if (lines.length > PcConfig.maxContentLines) t = lines.take(PcConfig.maxContentLines).join('\n');
+    if (t.length > PcConfig.maxContentChars) {
+      t = t.substring(0, PcConfig.maxContentChars);
+      final lastSpace = t.lastIndexOf(RegExp(r'\s'));
+      if (lastSpace > 0) t = t.substring(0, lastSpace);
+    }
+    return t.trimRight();
+  }
+
+  List<String> _splitParagraphs(String c) =>
+      c.split(RegExp(r'\n{2,}')).map((p) => p.trim()).where((p) => p.isNotEmpty).toList();
+
+  String _stripFirstUrl(String c) {
+    final m = kUrlFinder.firstMatch(c);
+    if (m == null) return c;
+    var s = c.replaceRange(m.start, m.end, '');
+    s = s.replaceAll(RegExp(r'[ \t]+\n'), '\n').replaceAll(RegExp(r'\n{3,}'), '\n\n');
+    return s.trim();
+  }
+
+  String? _extractFirstUrl(String content) {
+    final match = kUrlFinder.firstMatch(content);
+    var url = match?.group(0);
+    if (url == null) return null;
+    url = url.replaceAll(kUrlTrailingPunct, '');
+    url = pcNormalizeUrl(url);
+    return PcValidators.isValidUrl(url) ? url : null;
+  }
+
+  // ════════════════════════════════════════════════════════════════════
+  // CACHE DU CONTENU + « VOIR PLUS » INLINE
+  // ════════════════════════════════════════════════════════════════════
+  void _cacheParsedContent() {
+    final raw = PcValidators.sanitize(widget.post.content);
+    _previewUrl = _extractFirstUrl(raw);
+    final content = _previewUrl != null ? _stripFirstUrl(raw) : raw;
+    _displayContent = content;
+    final l10n = AppLocalizations.of(context);
+    final baseStyle = ThixPolicy.bodyStyle.copyWith(color: PcTheme.text(context), fontSize: 14, height: 1.45);
+
+    _disposeRecognizers();
+    _cachedFullSpans = _parseContent(content, baseStyle, 0, l10n);
+    final paras = _splitParagraphs(content);
+    _isMultiParagraph = paras.length > 1;
+    _cachedParagraphSpans = _isMultiParagraph ? paras.map((p) => _parseContent(p, baseStyle, 0, l10n)).toList() : null;
+
+    final truncated = _truncate(content);
+    _isTruncatable = truncated.length < content.length;
+
+    if (_isTruncatable) {
+      final tSpans = _parseContent(truncated, baseStyle, 0, l10n);
+      final moreRec = TapGestureRecognizer()
+        ..onTap = () {
+          HapticFeedback.selectionClick();
+          if (mounted) setState(() => _isExpanded = true);
+        };
+      _recognizers.add(moreRec);
+      tSpans.add(TextSpan(
+        text: ' … ${pcTr(l10n, 'post_see_more', 'voir plus')}',
+        style: baseStyle.copyWith(color: PcMono.accent, fontWeight: FontWeight.w800),
+        recognizer: moreRec,
+      ));
+      _cachedTruncatedSpans = tSpans;
+
+      final fSpans = List<InlineSpan>.from(_cachedFullSpans ?? const <InlineSpan>[]);
+      final lessRec = TapGestureRecognizer()
+        ..onTap = () {
+          HapticFeedback.selectionClick();
+          if (mounted) setState(() => _isExpanded = false);
+        };
+      _recognizers.add(lessRec);
+      fSpans.add(TextSpan(
+        text: '  ${pcTr(l10n, 'post_see_less', 'voir moins')}',
+        style: baseStyle.copyWith(color: PcTheme.text2(context), fontWeight: FontWeight.w700),
+        recognizer: lessRec,
+      ));
+      _cachedFullSpans = fSpans;
+    } else {
+      _cachedTruncatedSpans = _cachedFullSpans;
+    }
+  }
+
+  // ════════════════════════════════════════════════════════════════════
+  // PARSAGE RICHE : mentions / hashtags / liens (pills vertes)
+  // ════════════════════════════════════════════════════════════════════
+  List<InlineSpan> _parseContent(String content, TextStyle baseStyle, int depth, AppLocalizations l10n) {
+    if (depth > PcConfig.maxParseDepth || content.isEmpty) return [TextSpan(text: content, style: baseStyle)];
+    final spans = <InlineSpan>[];
+    var lastIndex = 0;
+
+    final mentionStyle = baseStyle.copyWith(
+      color: PcMono.accent,
+      fontWeight: FontWeight.w800,
+      background: Paint()..color = PcMono.accent.withValues(alpha: 0.10),
+    );
+    final tagStyle = baseStyle.copyWith(
+      color: PcMono.accentDeep,
+      fontWeight: FontWeight.w800,
+      background: Paint()..color = PcMono.accentSoft.withValues(alpha: 0.18),
+    );
+    final linkStyle = baseStyle.copyWith(
+      color: PcMono.accent,
+      fontWeight: FontWeight.w600,
+      decoration: TextDecoration.underline,
+      decorationColor: PcMono.accent.withValues(alpha: 0.55),
+      decorationThickness: 1.1,
+      decorationStyle: TextDecorationStyle.solid,
+    );
+
+    for (final match in kRichContentRegex.allMatches(content)) {
+      if (match.start > lastIndex) spans.add(TextSpan(text: content.substring(lastIndex, match.start), style: baseStyle));
+      if (match.group(1) != null) {
+        final hex = match.group(1)!.replaceFirst('#', '');
+        final inner = match.group(2) ?? '';
+        Color color;
+        try {
+          color = Color(int.parse(hex.length == 8 ? hex : 'FF$hex', radix: 16));
+        } catch (_) {
+          color = baseStyle.color ?? PcTheme.text(context);
+        }
+        spans.addAll(_parseContent(inner, baseStyle.copyWith(color: color), depth + 1, l10n));
+      } else if (match.group(3) != null) {
+        spans.addAll(_parseContent(match.group(3)!, baseStyle.copyWith(fontWeight: FontWeight.bold), depth + 1, l10n));
+      } else if (match.group(4) != null) {
+        spans.addAll(_parseContent(match.group(4)!, baseStyle.copyWith(fontStyle: FontStyle.italic), depth + 1, l10n));
+      } else if (match.group(5) != null) {
+        final username = match.group(5)!;
+        final rec = TapGestureRecognizer()..onTap = () => _openMention(username);
+        _recognizers.add(rec);
+        spans.add(TextSpan(
+          text: ' @$username ',
+          style: mentionStyle,
+          recognizer: rec,
+          semanticsLabel: l10n.t('post_mention', args: [username]),
+        ));
+      } else if (match.group(6) != null) {
+        final tag = match.group(6)!;
+        final rec = TapGestureRecognizer()
+          ..onTap = () {
+            if (!mounted) return;
+            HapticFeedback.selectionClick();
+            context.push('/hashtag/$tag');
+          };
+        _recognizers.add(rec);
+        spans.add(TextSpan(
+          text: ' #$tag ',
+          style: tagStyle,
+          recognizer: rec,
+          semanticsLabel: l10n.t('post_hashtag', args: [tag]),
+        ));
+      } else if (match.group(7) != null) {
+        var raw = match.group(7)!;
+        var trailing = '';
+        final punct = kUrlTrailingPunct.firstMatch(raw);
+        if (punct != null) {
+          trailing = punct.group(0)!;
+          raw = raw.substring(0, punct.start);
+        }
+        final url = pcNormalizeUrl(raw);
+        if (PcValidators.isValidRichTextUrl(url)) {
+          final rec = TapGestureRecognizer()
+            ..onTap = () async {
+              if (!mounted) return;
+              HapticFeedback.selectionClick();
+              final uri = Uri.parse(url);
+              if (await canLaunchUrl(uri)) await launchUrl(uri, mode: LaunchMode.externalApplication);
+            };
+          _recognizers.add(rec);
+          spans.add(TextSpan(
+            text: raw,
+            style: linkStyle,
+            recognizer: rec,
+            semanticsLabel: l10n.t('post_link'),
+          ));
+        } else {
+          spans.add(TextSpan(text: raw, style: baseStyle));
+        }
+        if (trailing.isNotEmpty) spans.add(TextSpan(text: trailing, style: baseStyle));
       }
+      lastIndex = match.end;
+    }
+    if (lastIndex < content.length) spans.add(TextSpan(text: content.substring(lastIndex), style: baseStyle));
+    return spans;
+  }
+
+  Color? _parseColor(String? hexColor) {
+    if (hexColor == null || hexColor.isEmpty) return null;
+    final hex = hexColor.replaceAll('#', '');
+    if (hex.length != 6 && hex.length != 8) return null;
+    try {
+      return Color(int.parse(hex.length == 6 ? 'FF$hex' : hex, radix: 16));
+    } catch (_) {
+      return null;
     }
   }
 
-  String _fmt(Duration d) {
-    final m = d.inMinutes.remainder(60).toString().padLeft(2, '0');
-    final s = d.inSeconds.remainder(60).toString().padLeft(2, '0');
-    return d.inHours > 0 ? '${d.inHours}:$m:$s' : '$m:$s';
+  // ── Navigation ──
+  Future<void> _openComments(String postId) async {
+    if (!mounted || !PcValidators.isValidId(postId)) return;
+    HapticFeedback.mediumImpact();
+    try {
+      await context.push('/network/comments/$postId');
+    } catch (e) {
+      PcLog.warn('open comments failed', {'error': '$e'});
+    }
+    if (mounted) _innerRef?.read(postItemProvider.notifier).refreshCounts(force: true);
   }
 
-  Widget _background() {
-    // 1) Miniature serveur (edge function)
-    if (_thumbnailUrl != null) {
-      return CachedNetworkImage(
-        imageUrl: _thumbnailUrl!,
-        fit: BoxFit.cover,
-        alignment: Alignment.topCenter,
-        memCacheWidth: 900,
-        errorWidget: (_, __, ___) => _placeholder(),
-      );
-    }
-    // 2) ✅ Miniature native JPEG (video_thumbnail)
-    if (_thumbBytes != null) {
-      return Image.memory(
-        _thumbBytes!,
-        fit: BoxFit.cover,
-        alignment: Alignment.topCenter,
-        filterQuality: FilterQuality.medium,
-        gaplessPlayback: true,
-      );
-    }
-    // 3) Première frame via lecteur
-    final c = _frameController;
-    if (_frameReady && c != null && c.value.isInitialized) {
-      return FittedBox(
-        fit: BoxFit.cover,
-        clipBehavior: Clip.hardEdge,
-        child: SizedBox(
-          width: c.value.size.width == 0 ? 16 : c.value.size.width,
-          height: c.value.size.height == 0 ? 9 : c.value.size.height,
-          child: VideoPlayer(c),
-        ),
-      );
-    }
-    return _placeholder();
+  void _openProfile(String userId) {
+    if (!mounted || !PcValidators.isValidId(userId)) return;
+    HapticFeedback.selectionClick();
+    context.push('/network/profile/$userId');
   }
 
-  // ✅ Placeholder lisible : spinner pendant chargement, icône sinon
-  Widget _placeholder() => Container(
-        decoration: const BoxDecoration(
+  Future<void> _openMention(String username) async {
+    if (!mounted) return;
+    HapticFeedback.selectionClick();
+    try {
+      final res = await Supabase.instance.client
+          .from('profiles')
+          .select('id')
+          .ilike('thix_chat', '@$username')
+          .limit(1)
+          .maybeSingle()
+          .timeout(PcConfig.networkTimeout);
+      final id = res?['id']?.toString();
+      if (!mounted) return;
+      if (PcValidators.isValidId(id)) {
+        context.push('/network/profile/$id');
+      } else {
+        pcToast(context, 'Profil @$username introuvable');
+      }
+    } catch (_) {
+      if (mounted) pcToast(context, "Impossible d'ouvrir @$username", bg: ThixPolicy.danger);
+    }
+  }
+
+  void _openGallery(int initialIndex, List<String> urls) {
+    if (!mounted || urls.isEmpty) return;
+    HapticFeedback.mediumImpact();
+    Navigator.of(context).push(MaterialPageRoute(
+      builder: (_) => PcFullScreenGallery(imageUrls: urls, initialIndex: initialIndex.clamp(0, urls.length - 1)),
+    ));
+  }
+
+  void _openVideoFullScreen(String url) {
+    if (!mounted || !PcValidators.isValidUrl(url)) return;
+    HapticFeedback.mediumImpact();
+    Navigator.of(context).push(MaterialPageRoute(builder: (_) => PcFullScreenVideoPlayer(videoUrl: url)));
+  }
+
+  // ── DOUBLE-TAP = LIKE ❤️ AVEC BURST VERT ──
+  void _doubleTapLike(NetworkPost post, WidgetRef ref) {
+    if (!_isAuthenticated) return;
+    HapticFeedback.mediumImpact();
+    if (!post.isLiked) ref.read(postItemProvider.notifier).toggleLike();
+    setState(() => _loveBurst = true);
+    _burstTimer?.cancel();
+    _burstTimer = Timer(const Duration(milliseconds: 700), () {
+      if (mounted) setState(() => _loveBurst = false);
+    });
+  }
+
+  // ── Partage ──
+  String _shareExcerpt(NetworkPost post) {
+    final c = PcValidators.sanitizeLine(pcPlainText(post.content), maxLength: 140);
+    return c.isEmpty ? 'Découvrez ce post sur Nyika Social' : c;
+  }
+
+  String? _shareImage(NetworkPost post) => post.imageUrls.isNotEmpty ? pcSafeImageUrl(post.imageUrls.first) : null;
+
+  void _sharePost(NetworkPost post) {
+    PostShareSheet.show(context, postId: post.id, postExcerpt: _shareExcerpt(post), imageUrl: _shareImage(post));
+  }
+
+  // ── Pin ──
+  Future<void> _togglePin(NetworkPost post, WidgetRef ref, AppLocalizations l10n) async {
+    if (!_isAuthenticated) return;
+    HapticFeedback.selectionClick();
+    final wasPinned = post.isPinned;
+    try {
+      final service = ref.read(networkServiceProvider);
+      if (wasPinned) {
+        await service.unpinPost(post.id).timeout(PcConfig.networkTimeout);
+      } else {
+        await service.pinPost(post.id).timeout(PcConfig.networkTimeout);
+      }
+      if (!mounted) return;
+      pcToast(
+        context,
+        wasPinned ? pcTr(l10n, 'post_unpinned', 'Post désépinglé') : pcTr(l10n, 'post_pinned_ok', 'Post épinglé sur votre profil'),
+        bg: ThixPolicy.success,
+      );
+      widget.onRefresh?.call();
+    } catch (e) {
+      PcLog.error('togglePin failed', {'postId': post.id});
+      if (mounted) pcToast(context, 'Erreur : ${e.toString().split('\n').first}', bg: ThixPolicy.danger);
+    }
+  }
+
+  // ── Contenu ──
+  Widget _buildPostContent(NetworkPost post, AppLocalizations l10n) {
+    if (post.content.isEmpty) return const SizedBox.shrink();
+    final bgColor = _parseColor(post.bgColor);
+    if (bgColor != null) {
+      return Container(
+        width: double.infinity,
+        margin: const EdgeInsets.symmetric(vertical: 6),
+        padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 32),
+        decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(16),
           gradient: LinearGradient(
             begin: Alignment.topLeft,
             end: Alignment.bottomRight,
-            colors: [Color(0xFF101014), Color(0xFF2A2A2E)],
+            colors: [bgColor.withValues(alpha: 0.9), bgColor.withValues(alpha: 0.7)],
           ),
         ),
-        child: Center(
-          child: _loadingThumb
-              ? const SizedBox(width: 26, height: 26, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white54))
-              : const Icon(Icons.movie_rounded, color: Colors.white38, size: 44),
+        alignment: Alignment.center,
+        child: Text(
+          PcValidators.sanitize(post.content),
+          textAlign: TextAlign.center,
+          style: ThixPolicy.h2Style.copyWith(
+            color: Colors.white,
+            fontSize: 20,
+            height: 1.3,
+            shadows: [Shadow(color: Colors.black.withValues(alpha: 0.2), blurRadius: 6, offset: const Offset(0, 2))],
+          ),
         ),
       );
+    }
 
-  @override
-  Widget build(BuildContext context) {
-    final l10n = AppLocalizations.of(context);
-    return GestureDetector(
-      onTap: widget.onTap,
-      child: Container(
-        width: widget.width,
-        height: widget.height,
-        color: const Color(0xFF09090B),
-        child: Stack(fit: StackFit.expand, children: [
-          _background(),
-          Container(color: Colors.black.withValues(alpha: 0.18)),
-          Center(
-            child: Container(
-              padding: const EdgeInsets.all(10),
-              decoration: BoxDecoration(
-                color: Colors.black.withValues(alpha: 0.5),
-                shape: BoxShape.circle,
-                border: Border.all(color: Colors.white.withValues(alpha: 0.5), width: 1.5),
+    final hasMedia = post.hasImages || post.hasVideos;
+    final preview = _previewUrl != null
+        ? Padding(
+            padding: EdgeInsets.only(top: _displayContent.isEmpty ? 0 : 10),
+            child: PcLinkPreview(url: _previewUrl!, hasMedia: hasMedia),
+          )
+        : const SizedBox.shrink();
+
+    if (_displayContent.isEmpty) return preview;
+
+    if (_isTruncatable && !_isExpanded) {
+      return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Text.rich(TextSpan(children: _cachedTruncatedSpans ?? [])),
+        preview,
+      ]);
+    }
+
+    if (_isMultiParagraph && _cachedParagraphSpans != null) {
+      final list = _cachedParagraphSpans!;
+      return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        for (int i = 0; i < list.length; i++) ...[
+          Text.rich(TextSpan(children: list[i])),
+          if (i < list.length - 1) const SizedBox(height: 10),
+        ],
+        if (_isTruncatable)
+          GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTap: () {
+              HapticFeedback.selectionClick();
+              setState(() => _isExpanded = false);
+            },
+            child: Padding(
+              padding: const EdgeInsets.only(top: 6),
+              child: Text(
+                l10n.t('post_see_less'),
+                style: ThixPolicy.labelStyle.copyWith(color: PcMono.accent, fontSize: 12.5, fontWeight: FontWeight.bold),
               ),
-              child: const Icon(Icons.play_arrow_rounded, color: Colors.white, size: 36),
             ),
           ),
-          Positioned(
-            left: 8,
-            bottom: 8,
-            child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
-              decoration: BoxDecoration(color: Colors.black.withValues(alpha: 0.6), borderRadius: BorderRadius.circular(8)),
-              child: Row(mainAxisSize: MainAxisSize.min, children: [
-                const Icon(Icons.videocam_rounded, size: 12, color: Colors.white),
-                const SizedBox(width: 4),
-                Text(
-                  (_duration != null && _duration! > Duration.zero) ? _fmt(_duration!) : pcTr(l10n, 'post_video_badge', 'VIDÉO'),
-                  style: const TextStyle(color: Colors.white, fontSize: 10.5, fontWeight: FontWeight.w700),
-                ),
-              ]),
-            ),
-          ),
-          Positioned(
-            top: 6,
-            right: 6,
-            child: PcMediaChipButton(
-              icon: Icons.download_rounded,
-              semanticsLabel: pcTr(l10n, 'post_download_video', 'Télécharger la vidéo'),
-              onTap: () => pcDownloadMedia(context, widget.videoUrl),
-            ),
-          ),
-        ]),
+        preview,
+      ]);
+    }
+
+    return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+      Text.rich(TextSpan(children: _cachedFullSpans ?? [])),
+      preview,
+    ]);
+  }
+
+  Widget _buildPostBadge(NetworkPost post, AppLocalizations l10n) {
+    if (!post.hasBadge) return const SizedBox.shrink();
+    final style = _badgeStyles[post.postBadge];
+    if (style == null) return const SizedBox.shrink();
+    final label = pcTr(l10n, 'cp_badge_${post.postBadge}', post.postBadge!.toUpperCase());
+    return Align(
+      alignment: Alignment.centerLeft,
+      child: Container(
+        margin: const EdgeInsets.only(bottom: 8),
+        child: style.pulse ? PcPulsingBadge(style: style, label: label) : PcStaticBadgeChip(style: style, label: label),
       ),
     );
   }
-}
 
-// ============================================================================
-// LIKERS
-// ============================================================================
-class PcLikersStack extends StatefulWidget {
-  final int count;
-  final String postId;
-  final bool isLikedByMe;
-  final AppLocalizations l10n;
-  const PcLikersStack({super.key, required this.count, required this.postId, required this.isLikedByMe, required this.l10n});
-  @override
-  State<PcLikersStack> createState() => _PcLikersStackState();
-}
+  // ── Médias : 1 photo = ratio réel ; 2+ = grille ──
+  Widget _buildMedia(List<String> rawUrls, AppLocalizations l10n) {
+    final urls = rawUrls.where(PcValidators.isValidUrl).toList();
+    if (urls.isEmpty) return const SizedBox.shrink();
+    const gap = 3.0;
+    final radius = BorderRadius.circular(16);
+    final imageOnly = urls.where((u) => !pcIsVideoUrl(u)).toList();
+    final cacheW = pcCacheWidth(context, fraction: urls.length == 1 ? 1 : 0.7);
 
-class _PcLikersStackState extends State<PcLikersStack> {
-  List<String> _avatars = [];
-  bool _loading = true;
-
-  @override
-  void initState() {
-    super.initState();
-    _fetch();
-  }
-
-  @override
-  void didUpdateWidget(covariant PcLikersStack old) {
-    super.didUpdateWidget(old);
-    if (widget.count != old.count) _fetch(force: true);
-  }
-
-  Future<void> _fetch({bool force = false}) async {
-    if (widget.count == 0) {
-      if (mounted) {
-        setState(() {
-          _loading = false;
-          _avatars = [];
-        });
-      }
-      return;
-    }
-    final cached = force ? null : PcCache.instance.getLikers(widget.postId);
-    if (cached != null) {
-      if (mounted) {
-        setState(() {
-          _avatars = cached;
-          _loading = false;
-        });
-      }
-      return;
-    }
-    try {
-      final res = await Supabase.instance.client
-          .from('post_likes')
-          .select('user_id, profiles(avatar_url)')
-          .eq('post_id', widget.postId)
-          .order('created_at', ascending: false)
-          .limit(PcConfig.maxLikersFetched)
-          .timeout(PcConfig.networkTimeout);
-      final avatars = <String>[];
-      if (res is List) {
-        for (final row in res) {
-          final p = row['profiles'];
-          final url = p is Map ? pcSafeImageUrl(p['avatar_url']?.toString()) : null;
-          avatars.add(url ?? '');
-        }
-      }
-      PcCache.instance.setLikers(widget.postId, avatars);
-      if (mounted) {
-        setState(() {
-          _avatars = avatars;
-          _loading = false;
-        });
-      }
-    } catch (_) {
-      PcLog.error('fetchLikersAvatars failed', {'postId': widget.postId});
-      if (mounted) setState(() => _loading = false);
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final shown = min(PcConfig.maxLikersFetched, widget.count);
-    final extra = widget.count - shown;
-    const colors = [PcMono.accent, ThixPolicy.danger, PcMono.accentDeep, ThixPolicy.info, ThixPolicy.domainMedia];
-    final text = widget.isLikedByMe
-        ? (widget.count == 1
-            ? widget.l10n.t('post_liked_by_you')
-            : widget.l10n.t('post_liked_by_you_and_others', args: ['${widget.count - 1}']))
-        : widget.l10n.t('post_liked_by_others', args: ['${widget.count}']);
-    final t2 = PcTheme.text2(context);
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 6),
-      child: Row(children: [
-        Row(
-          children: List.generate(shown, (i) {
-            final url = _avatars.length > i ? _avatars[i] : '';
-            final real = url.isNotEmpty && !_loading;
-            return Align(
-              widthFactor: 0.7,
-              child: Container(
-                width: 22,
-                height: 22,
-                decoration: BoxDecoration(
-                  shape: BoxShape.circle,
-                  color: colors[(widget.postId.hashCode + i).abs() % colors.length],
-                  border: Border.all(color: PcTheme.card(context), width: 1.5),
-                  image: real ? DecorationImage(image: CachedNetworkImageProvider(url, maxWidth: 80), fit: BoxFit.cover) : null,
-                ),
-                child: !real ? const Icon(Icons.person, size: 12, color: Colors.white) : null,
-              ),
-            );
-          }),
-        ),
-        if (extra > 0)
-          Padding(
-            padding: const EdgeInsets.only(left: 4),
-            child: Text('+$extra', style: ThixPolicy.captionStyle.copyWith(fontSize: 12, color: t2, fontWeight: FontWeight.bold)),
+    Widget dl(String url) => Positioned(
+          top: 6,
+          right: 6,
+          child: PcMediaChipButton(
+            icon: Icons.download_rounded,
+            semanticsLabel: pcTr(l10n, 'post_download_photo', 'Télécharger la photo'),
+            onTap: () => pcDownloadMedia(context, url),
           ),
-        const SizedBox(width: 8),
+        );
+
+    if (urls.length == 1) {
+      final u = urls.first;
+      if (pcIsVideoUrl(u)) {
+        return ClipRRect(
+          borderRadius: radius,
+          child: AspectRatio(aspectRatio: PcConfig.videoRatio, child: PcVideoThumbTile(videoUrl: u, onTap: () => _openVideoFullScreen(u))),
+        );
+      }
+      return ClipRRect(
+        borderRadius: radius,
+        child: Stack(children: [
+          PcAdaptiveImage(url: u, cacheWidth: cacheW, onTap: () => _openGallery(0, imageOnly)),
+          dl(u),
+        ]),
+      );
+    }
+
+    Widget gridTile(String url) {
+      if (pcIsVideoUrl(url)) return PcVideoThumbTile(videoUrl: url, onTap: () => _openVideoFullScreen(url));
+      return Stack(fit: StackFit.expand, children: [
+        GestureDetector(
+          onTap: () => _openGallery(imageOnly.indexOf(url), imageOnly),
+          child: CachedNetworkImage(
+            imageUrl: url,
+            fit: BoxFit.cover,
+            alignment: Alignment.topCenter,
+            memCacheWidth: cacheW,
+            fadeInDuration: const Duration(milliseconds: 100),
+            placeholder: (_, __) => Container(color: PcTheme.soft(context)),
+            errorWidget: (_, __, ___) => Container(
+              color: PcTheme.soft(context),
+              child: Icon(Icons.broken_image_outlined, color: PcTheme.text2(context)),
+            ),
+          ),
+        ),
+        dl(url),
+      ]);
+    }
+
+    Widget cell(int i) => Expanded(child: ClipRRect(borderRadius: radius, child: gridTile(urls[i])));
+
+    if (urls.length == 2) {
+      return AspectRatio(
+        aspectRatio: PcConfig.twoMediaRatio,
+        child: Row(crossAxisAlignment: CrossAxisAlignment.stretch, children: [cell(0), const SizedBox(width: gap), cell(1)]),
+      );
+    }
+    return AspectRatio(
+      aspectRatio: PcConfig.multiMediaRatio,
+      child: Row(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        Expanded(flex: 3, child: ClipRRect(borderRadius: radius, child: gridTile(urls[0]))),
+        const SizedBox(width: gap),
         Expanded(
-          child: Text(text, style: ThixPolicy.captionStyle.copyWith(fontSize: 12.5, color: t2), overflow: TextOverflow.ellipsis),
+          flex: 2,
+          child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+            Expanded(child: ClipRRect(borderRadius: radius, child: gridTile(urls[1]))),
+            const SizedBox(height: gap),
+            Expanded(
+              child: ClipRRect(
+                borderRadius: radius,
+                child: Stack(fit: StackFit.expand, children: [
+                  gridTile(urls[2]),
+                  if (urls.length > 3)
+                    IgnorePointer(
+                      child: Container(
+                        color: Colors.black54,
+                        alignment: Alignment.center,
+                        child: Text('+${urls.length - 3}',
+                            style: ThixPolicy.h2Style.copyWith(color: Colors.white, fontSize: 20, fontWeight: FontWeight.bold)),
+                      ),
+                    ),
+                ]),
+              ),
+            ),
+          ]),
         ),
       ]),
     );
   }
-}
 
-// ============================================================================
-// ✅ SPACE LIVE — BUS GLOBAL + BANDE VIOLETTE (micro animé)
-// ============================================================================
-class SpaceLiveState {
-  final bool active;
-  final String title;
-  final int listeners;
-  final bool muted;
-  final bool isHost;
-  final String? spaceId;
-  const SpaceLiveState({
-    this.active = false,
-    this.title = '',
-    this.listeners = 0,
-    this.muted = true,
-    this.isHost = false,
-    this.spaceId,
-  });
-}
-
-class SpaceLiveBus extends ChangeNotifier {
-  SpaceLiveBus._();
-  static final SpaceLiveBus instance = SpaceLiveBus._();
-
-  static VoidCallback? onReopen;
-  static VoidCallback? onMuteToggle;
-  static VoidCallback? onLeave;
-
-  SpaceLiveState _state = const SpaceLiveState();
-  SpaceLiveState get state => _state;
-
-  void update({
-    bool? active,
-    String? title,
-    int? listeners,
-    bool? muted,
-    bool? isHost,
-    String? spaceId,
-  }) {
-    _state = SpaceLiveState(
-      active: active ?? _state.active,
-      title: title ?? _state.title,
-      listeners: listeners ?? _state.listeners,
-      muted: muted ?? _state.muted,
-      isHost: isHost ?? _state.isHost,
-      spaceId: spaceId ?? _state.spaceId,
-    );
-    notifyListeners();
-  }
-
-  void leave() {
-    _state = const SpaceLiveState();
-    notifyListeners();
-  }
-}
-
-/// Bande violette "EN SPACE" avec micro pulsant.
-class PcSpaceLiveBand extends StatefulWidget {
-  final String title;
-  final int listeners;
-  final bool muted;
-  final bool isHost;
-  final VoidCallback? onReopen;
-  final VoidCallback? onToggleMute;
-  final VoidCallback? onLeave;
-  const PcSpaceLiveBand({
-    super.key,
-    required this.title,
-    required this.listeners,
-    required this.muted,
-    required this.isHost,
-    this.onReopen,
-    this.onToggleMute,
-    this.onLeave,
-  });
-  @override
-  State<PcSpaceLiveBand> createState() => _PcSpaceLiveBandState();
-}
-
-class _PcSpaceLiveBandState extends State<PcSpaceLiveBand> with SingleTickerProviderStateMixin {
-  static const Color _violet = Color(0xFF07875A);
-  static const Color _violetDeep = Color(0xFF045C3D);
-  late final AnimationController _pulse = AnimationController(
-    vsync: this,
-    duration: const Duration(milliseconds: 900),
-  )..repeat(reverse: true);
-
-  @override
-  void dispose() {
-    _pulse.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return AnimatedBuilder(
-      animation: _pulse,
-      builder: (context, _) {
-        final glow = 0.25 + 0.25 * _pulse.value;
-        final micScale = 1.0 + 0.07 * _pulse.value;
-        return GestureDetector(
-          onTap: widget.onReopen,
-          child: Container(
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-            decoration: BoxDecoration(
-              gradient: const LinearGradient(
-                colors: [_violet, _violetDeep],
-                begin: Alignment.centerLeft,
-                end: Alignment.centerRight,
-              ),
-              borderRadius: BorderRadius.circular(16),
-              boxShadow: [
-                BoxShadow(
-                  color: _violet.withValues(alpha: glow),
-                  blurRadius: 14,
-                  offset: const Offset(0, 4),
-                ),
-              ],
-            ),
-            child: Row(children: [
-              Transform.scale(
-                scale: micScale,
+  // ── Sondage ──
+  Widget _buildPollWidget(NetworkPost post, AppLocalizations l10n) {
+    if (!PcValidators.isValidPollData(post.pollData)) return const SizedBox.shrink();
+    final options = (post.pollData!['options'] as List);
+    var totalVotes = 0;
+    for (final opt in options) {
+      totalVotes += ((opt['votes'] as List?)?.length ?? 0);
+    }
+    final t = PcTheme.text(context);
+    final t2 = PcTheme.text2(context);
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: PcTheme.soft(context),
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: PcTheme.line(context)),
+      ),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        Row(children: [
+          const Icon(Icons.poll_rounded, size: 16, color: PcMono.accent),
+          const SizedBox(width: 8),
+          Text(l10n.t('post_poll_title'), style: ThixPolicy.labelStyle.copyWith(fontWeight: FontWeight.bold, fontSize: 12.5, color: t)),
+          const Spacer(),
+          Text('$totalVotes ${pcTr(l10n, 'post_poll_votes', 'vote(s)')}',
+              style: ThixPolicy.captionStyle.copyWith(fontSize: 10.5, color: t2, fontWeight: FontWeight.w600)),
+        ]),
+        const SizedBox(height: 10),
+        ...options.asMap().entries.map((entry) {
+          final index = entry.key;
+          final opt = entry.value;
+          final text = PcValidators.sanitizeLine('${opt['text'] ?? ''}');
+          final voters = (opt['votes'] as List?) ?? [];
+          final pct = totalVotes > 0 ? voters.length / totalVotes : 0.0;
+          return Padding(
+            padding: const EdgeInsets.only(bottom: 6),
+            child: Material(
+              color: Colors.transparent,
+              child: InkWell(
+                borderRadius: BorderRadius.circular(12),
+                onTap: () => _votePoll(post, index, l10n),
                 child: Container(
-                  padding: const EdgeInsets.all(8),
+                  padding: const EdgeInsets.all(10),
                   decoration: BoxDecoration(
-                    color: Colors.white.withValues(alpha: 0.18),
-                    shape: BoxShape.circle,
-                    border: Border.all(color: Colors.white.withValues(alpha: 0.35)),
+                    color: PcTheme.card(context),
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(color: PcTheme.line(context)),
                   ),
-                  child: Icon(
-                    widget.muted ? Icons.mic_off_rounded : Icons.mic_rounded,
-                    size: 16,
-                    color: Colors.white,
-                  ),
-                ),
-              ),
-              const SizedBox(width: 10),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Text(
-                      widget.isHost ? 'EN SPACE · HÔTE' : 'EN SPACE · AUDITEUR',
-                      style: const TextStyle(
-                        color: Colors.white70,
-                        fontSize: 9.5,
-                        fontWeight: FontWeight.w900,
-                        letterSpacing: 1.2,
+                  child: Stack(children: [
+                    Positioned.fill(
+                      child: FractionallySizedBox(
+                        alignment: Alignment.centerLeft,
+                        widthFactor: pct.clamp(0.0, 1.0),
+                        child: Container(
+                          decoration: BoxDecoration(
+                            color: PcMono.accentSoft.withValues(alpha: 0.22),
+                            borderRadius: BorderRadius.circular(10),
+                          ),
+                        ),
                       ),
                     ),
-                    Text(
-                      widget.title.isEmpty ? 'Space en cours' : widget.title,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
-                        color: Colors.white,
-                        fontSize: 13,
-                        fontWeight: FontWeight.w800,
+                    Row(children: [
+                      Expanded(
+                        child: Text(text, style: ThixPolicy.bodyStyle.copyWith(fontSize: 13, fontWeight: FontWeight.w600, color: t)),
                       ),
-                    ),
-                  ],
+                      Text('${(pct * 100).toStringAsFixed(0)}%',
+                          style: ThixPolicy.labelStyle.copyWith(fontSize: 11.5, fontWeight: FontWeight.bold, color: PcMono.accent)),
+                    ]),
+                  ]),
                 ),
               ),
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                decoration: BoxDecoration(
-                  color: Colors.white.withValues(alpha: 0.16),
-                  borderRadius: BorderRadius.circular(10),
-                ),
-                child: Row(mainAxisSize: MainAxisSize.min, children: [
-                  const Icon(Icons.headphones_rounded, size: 13, color: Colors.white),
-                  const SizedBox(width: 4),
-                  Text('${widget.listeners}',
-                      style: const TextStyle(color: Colors.white, fontSize: 11, fontWeight: FontWeight.w800)),
-                ]),
+            ),
+          );
+        }),
+      ]),
+    );
+  }
+
+  Future<void> _votePoll(NetworkPost post, int index, AppLocalizations l10n) async {
+    if (_pollVoteBusy || !_throttleVote() || !_isAuthenticated) return;
+    if (!PcValidators.isValidPollData(post.pollData)) return;
+    final options = post.pollData!['options'] as List;
+    if (index < 0 || index >= options.length) return;
+    setState(() => _pollVoteBusy = true);
+    HapticFeedback.selectionClick();
+    try {
+      await ref.read(networkServiceProvider).votePoll(post.id, index).timeout(PcConfig.networkTimeout);
+    } catch (_) {
+      PcLog.error('votePoll failed', {'postId': post.id});
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(l10n.t('post_vote_error')), backgroundColor: ThixPolicy.danger));
+      }
+    } finally {
+      if (mounted) setState(() => _pollVoteBusy = false);
+    }
+  }
+
+  // ── Challenge ──
+  Widget _buildChallengeWidget(NetworkPost post, AppLocalizations l10n) {
+    final data = post.challengeData ?? <String, dynamic>{};
+    final description = PcValidators.sanitize('${data['description'] ?? ''}');
+    final participants = (data['participants_count'] is num) ? data['participants_count'] as num : 0;
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: PcMono.accentSoft.withValues(alpha: 0.10),
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: PcMono.accentSoft.withValues(alpha: 0.35)),
+      ),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        Row(children: [
+          Container(
+            padding: const EdgeInsets.all(7),
+            decoration: const BoxDecoration(gradient: LinearGradient(colors: [PcMono.accentSoft, PcMono.accent]), shape: BoxShape.circle),
+            child: const Icon(Icons.emoji_events_rounded, color: Colors.white, size: 16),
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Text(l10n.t('post_challenge_title'),
+                style: ThixPolicy.labelStyle.copyWith(fontWeight: FontWeight.bold, fontSize: 13, color: PcTheme.text(context))),
+          ),
+          Text(l10n.t('post_challenge_participants', args: ['$participants']),
+              style: ThixPolicy.captionStyle.copyWith(fontSize: 10.5, fontWeight: FontWeight.w600, color: PcTheme.text2(context))),
+        ]),
+        if (description.isNotEmpty) ...[
+          const SizedBox(height: 10),
+          Text(description, style: ThixPolicy.bodyStyle.copyWith(fontSize: 13, height: 1.4, color: PcTheme.text(context))),
+        ],
+        const SizedBox(height: 12),
+        SizedBox(
+          height: 40,
+          child: ElevatedButton.icon(
+            onPressed: () {
+              if (!_isAuthenticated) return;
+              HapticFeedback.selectionClick();
+              ScaffoldMessenger.of(context)
+                  .showSnackBar(SnackBar(content: Text(l10n.t('post_challenge_joined')), backgroundColor: ThixPolicy.success));
+            },
+            style: ElevatedButton.styleFrom(
+              foregroundColor: Colors.white,
+              backgroundColor: PcMono.accent,
+              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+              elevation: 0,
+            ),
+            icon: const Icon(Icons.check_circle_outline_rounded, size: 16),
+            label: Text(l10n.t('post_challenge_cta'),
+                style: ThixPolicy.labelStyle.copyWith(fontWeight: FontWeight.bold, fontSize: 11.5, letterSpacing: 0.3)),
+          ),
+        ),
+      ]),
+    );
+  }
+
+  // ── Signalement ──
+  static const List<String> _reportReasonCodes = [
+    'spam', 'nudity', 'violence', 'harassment', 'misinformation', 'impersonation', 'inappropriate', 'other',
+  ];
+
+  Future<void> _showReportDialog(NetworkPost post, AppLocalizations l10n) async {
+    if (!_isAuthenticated) {
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(l10n.t('report_error_auth')), backgroundColor: ThixPolicy.danger));
+      return;
+    }
+    String? selected;
+    final detailsController = TextEditingController();
+    final confirmed = await showDialog<bool>(
+      context: context,
+      barrierDismissible: false,
+      builder: (dialogCtx) => StatefulBuilder(
+        builder: (dialogCtx, setDialogState) => AlertDialog(
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
+          title: Row(children: [
+            const Icon(Icons.flag_outlined, color: ThixPolicy.danger, size: 20),
+            const SizedBox(width: 8),
+            Expanded(child: Text(l10n.t('report_title'), style: ThixPolicy.titleStyle.copyWith(fontSize: 15, fontWeight: FontWeight.bold))),
+          ]),
+          content: SingleChildScrollView(
+            child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Text(l10n.t('report_prompt'), style: ThixPolicy.bodyStyle.copyWith(fontSize: 12.5, height: 1.4)),
+              const SizedBox(height: 14),
+              Text(l10n.t('report_reason_label'), style: ThixPolicy.labelStyle.copyWith(fontWeight: FontWeight.bold, fontSize: 11.5)),
+              const SizedBox(height: 8),
+              DropdownButton<String>(
+                value: selected,
+                isExpanded: true,
+                hint: Text(l10n.t('report_reason_hint'), style: ThixPolicy.bodyStyle.copyWith(fontSize: 12.5)),
+                items: _reportReasonCodes
+                    .map((c) => DropdownMenuItem(value: c, child: Text(l10n.t('reason_$c'), style: ThixPolicy.bodyStyle.copyWith(fontSize: 12.5))))
+                    .toList(),
+                onChanged: (v) => setDialogState(() => selected = v),
               ),
-              const SizedBox(width: 6),
-              GestureDetector(
-                onTap: widget.onToggleMute,
-                child: Container(
-                  padding: const EdgeInsets.all(7),
-                  decoration: const BoxDecoration(color: Colors.white, shape: BoxShape.circle),
-                  child: Icon(
-                    widget.muted ? Icons.mic_off_rounded : Icons.mic_rounded,
-                    size: 15,
-                    color: _violetDeep,
-                  ),
-                ),
-              ),
-              const SizedBox(width: 6),
-              GestureDetector(
-                onTap: widget.onLeave,
-                child: const Padding(
-                  padding: EdgeInsets.all(4),
-                  child: Icon(Icons.close_rounded, size: 18, color: Colors.white70),
+              const SizedBox(height: 14),
+              Text(l10n.t('report_details_label'), style: ThixPolicy.labelStyle.copyWith(fontWeight: FontWeight.bold, fontSize: 11.5)),
+              const SizedBox(height: 8),
+              TextField(
+                controller: detailsController,
+                maxLines: 3,
+                maxLength: PcConfig.maxReportDetailsLength,
+                decoration: InputDecoration(
+                  hintText: l10n.t('report_details_hint'),
+                  filled: true,
+                  border: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: BorderSide.none),
+                  focusedBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: const BorderSide(color: PcMono.accent, width: 1.5)),
+                  counterText: '',
                 ),
               ),
             ]),
           ),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(dialogCtx, false), child: Text(l10n.t('report_cancel'))),
+            ElevatedButton(
+              onPressed: selected == null ? null : () => Navigator.pop(dialogCtx, true),
+              style: ElevatedButton.styleFrom(
+                backgroundColor: ThixPolicy.danger,
+                foregroundColor: Colors.white,
+                disabledBackgroundColor: ThixPolicy.danger.withValues(alpha: 0.3),
+                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+              ),
+              child: Text(l10n.t('report_submit')),
+            ),
+          ],
+        ),
+      ),
+    );
+    final details = PcValidators.sanitize(detailsController.text.trim(), maxLength: PcConfig.maxReportDetailsLength);
+    detailsController.dispose();
+    if (confirmed != true || selected == null || !_throttleReport()) return;
+    final uid = Supabase.instance.client.auth.currentUser?.id;
+    if (uid == null) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(l10n.t('report_error_auth')), backgroundColor: ThixPolicy.danger));
+      }
+      return;
+    }
+    try {
+      await Supabase.instance.client.from('post_reports').insert(<String, dynamic>{
+        'post_id': post.id,
+        'reporter_id': uid,
+        'reason_code': selected,
+        'details': details,
+        'status': 'pending',
+        'created_at': DateTime.now().toUtc().toIso8601String(),
+      });
+      if (mounted) pcToast(context, l10n.t('report_sent'), bg: ThixPolicy.success);
+    } catch (e) {
+      PcLog.error('Report insert failed', {'postId': post.id});
+      final dup = e.toString().contains('duplicate key') || e.toString().contains('unique constraint');
+      if (mounted) pcToast(context, dup ? l10n.t('report_error_duplicate') : l10n.t('report_error_generic'), bg: ThixPolicy.danger);
+    }
+  }
+
+  // ── Édition / suppression / repost / masquer ──
+  Future<void> _editPost(NetworkPost post, WidgetRef ref, AppLocalizations l10n) async {
+    if (!_isAuthenticated || widget.currentProfileId != post.userId) return;
+    final controller = TextEditingController(text: post.content);
+    final newContent = await showDialog<String>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
+        title: Row(children: [
+          const Icon(Icons.edit_rounded, size: 20),
+          const SizedBox(width: 8),
+          Text(l10n.t('edit_title'), style: ThixPolicy.titleStyle.copyWith(fontSize: 15)),
+        ]),
+        content: TextField(
+          controller: controller,
+          maxLines: 6,
+          autofocus: true,
+          maxLength: PcConfig.maxSanitizedLength,
+          keyboardType: TextInputType.multiline,
+          decoration: InputDecoration(
+            hintText: l10n.t('edit_hint'),
+            filled: true,
+            border: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: BorderSide.none),
+            focusedBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: const BorderSide(color: PcMono.accent, width: 1.5)),
+          ),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(dialogContext), child: Text(l10n.t('edit_cancel'))),
+          ElevatedButton(
+            onPressed: () {
+              final text = PcValidators.sanitize(controller.text.trim());
+              if (text.isNotEmpty) Navigator.pop(dialogContext, text);
+            },
+            style: ElevatedButton.styleFrom(
+                backgroundColor: PcMono.accent, foregroundColor: Colors.white, shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12))),
+            child: Text(l10n.t('edit_save')),
+          ),
+        ],
+      ),
+    );
+    controller.dispose();
+    if (newContent == null || newContent.isEmpty || !mounted) return;
+    try {
+      if (widget.onEdit != null) {
+        widget.onEdit!();
+      } else {
+        await ref.read(networkServiceProvider).updatePost(post.id, newContent).timeout(PcConfig.networkTimeout);
+      }
+      if (mounted) {
+        ref.read(postItemProvider.notifier).updateContent(newContent);
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(l10n.t('edit_success'))));
+      }
+    } catch (_) {
+      PcLog.error('editPost failed', {'postId': post.id});
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(l10n.t('edit_error')), backgroundColor: ThixPolicy.danger));
+    }
+  }
+
+  Future<void> _deletePost(NetworkPost post, WidgetRef ref, AppLocalizations l10n) async {
+    if (!_isAuthenticated || widget.currentProfileId != post.userId) return;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogCtx) => AlertDialog(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
+        title: Row(children: [
+          const Icon(Icons.warning_amber_rounded, color: ThixPolicy.danger, size: 20),
+          const SizedBox(width: 8),
+          Text(l10n.t('delete_title'), style: ThixPolicy.titleStyle.copyWith(color: ThixPolicy.danger, fontSize: 15)),
+        ]),
+        content: Text(l10n.t('delete_confirm'), style: ThixPolicy.bodyStyle.copyWith(fontSize: 13)),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(dialogCtx, false), child: Text(l10n.t('delete_cancel'))),
+          ElevatedButton(
+            onPressed: () => Navigator.pop(dialogCtx, true),
+            style: ElevatedButton.styleFrom(
+                backgroundColor: ThixPolicy.danger, foregroundColor: Colors.white, shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12))),
+            child: Text(l10n.t('delete_confirm_btn')),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    try {
+      if (widget.onDelete != null) {
+        widget.onDelete!();
+      } else {
+        await ref.read(networkServiceProvider).deletePost(post.id).timeout(PcConfig.networkTimeout);
+      }
+    } catch (_) {
+      PcLog.error('deletePost failed', {'postId': post.id});
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(l10n.t('delete_error')), backgroundColor: ThixPolicy.danger));
+    }
+  }
+
+  Future<void> _repost(NetworkPost post, WidgetRef ref, AppLocalizations l10n) async {
+    if (_isReposting || !_isAuthenticated) return;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogCtx) => AlertDialog(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
+        title: Text(l10n.t('repost_title'), style: ThixPolicy.titleStyle.copyWith(fontSize: 15)),
+        content: TextField(
+          controller: _quoteController,
+          maxLines: 3,
+          maxLength: PcConfig.maxRepostQuoteLength,
+          decoration: InputDecoration(
+            hintText: l10n.t('repost_hint'),
+            filled: true,
+            border: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: BorderSide.none),
+          ),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(dialogCtx, false), child: Text(l10n.t('repost_cancel'))),
+          ElevatedButton(
+            onPressed: () => Navigator.pop(dialogCtx, true),
+            style: ElevatedButton.styleFrom(
+                backgroundColor: PcMono.accent, foregroundColor: Colors.white, shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12))),
+            child: Text(l10n.t('repost_submit')),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true) {
+      _quoteController.clear();
+      return;
+    }
+    if (!_throttleRepost()) return;
+    setState(() => _isReposting = true);
+    final quote = PcValidators.sanitize(_quoteController.text.trim(), maxLength: PcConfig.maxRepostQuoteLength);
+    try {
+      final created = await ref
+          .read(networkServiceProvider)
+          .repostPost(post.id, quote: quote.isEmpty ? null : quote)
+          .timeout(PcConfig.networkTimeout);
+      if (!mounted) return;
+      ref.read(postItemProvider.notifier).incrementRepost();
+      if (created != null) ref.read(feedProvider.notifier).addPostOnTop(created);
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(l10n.t('repost_success')), backgroundColor: ThixPolicy.success));
+    } catch (_) {
+      PcLog.error('repost failed', {'postId': post.id});
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(l10n.t('repost_error')), backgroundColor: ThixPolicy.danger));
+    } finally {
+      if (mounted) setState(() => _isReposting = false);
+      _quoteController.clear();
+    }
+  }
+
+  Future<void> _hidePost(NetworkPost post, AppLocalizations l10n) async {
+    if (!_isAuthenticated) return;
+    HapticFeedback.selectionClick();
+    try {
+      await ref.read(networkServiceProvider).hidePost(post.id).timeout(PcConfig.networkTimeout);
+      if (mounted) {
+        pcToast(context, l10n.t('post_hidden'));
+        widget.onRefresh?.call();
+      }
+    } catch (_) {
+      PcLog.error('hidePost failed', {'postId': post.id});
+    }
+  }
+
+  void _registerImpression(String postId) {
+    if (_impressionRegistered || !_isAuthenticated) return;
+    final uid = Supabase.instance.client.auth.currentUser?.id;
+    if (uid == null) return;
+    _impressionDebounce?.cancel();
+    _impressionDebounce = Timer(PcConfig.impressionDebounce, () {
+      if (_impressionRegistered || !mounted) return;
+      _impressionRegistered = true;
+      Supabase.instance.client
+          .rpc('increment_post_impression', params: <String, dynamic>{'p_post_id': postId, 'p_user_id': uid})
+          .catchError((e) {
+        PcLog.error('impression rpc failed', {'postId': postId});
+        _impressionRegistered = false;
+      });
+    });
+  }
+
+  // ── Réactions (appui long sur ⚡) ──
+  Future<void> _showReactions(WidgetRef ref) async {
+    if (!_isAuthenticated) return;
+    HapticFeedback.mediumImpact();
+    Rect anchor = Rect.zero;
+    final box = _likeKey.currentContext?.findRenderObject() as RenderBox?;
+    if (box != null && box.attached) anchor = box.localToGlobal(Offset.zero) & box.size;
+    final code = await PcReactionPicker.show(context, anchor);
+    if (code == null || !mounted) return;
+    await ref.read(postItemProvider.notifier).react(code);
+  }
+
+  // ── Stats ──
+  int _impressionsOf(NetworkPost post) => post.views ?? 0;
+
+  void _showStats(NetworkPost post, AppLocalizations l10n) {
+    final rows = <MapEntry<String, int>>[
+      MapEntry(pcTr(l10n, 'post_stats_impressions', 'Impressions'), _impressionsOf(post)),
+      MapEntry(pcTr(l10n, 'post_stats_likes', "J'aime"), post.likesCount),
+      MapEntry(pcTr(l10n, 'post_stats_comments', 'Commentaires'), post.commentsCount),
+      MapEntry(pcTr(l10n, 'post_stats_reposts', 'Republications'), post.repostsCount),
+    ];
+    showModalBottomSheet(
+      context: context,
+      backgroundColor: Colors.transparent,
+      builder: (ctx) => Container(
+        padding: const EdgeInsets.fromLTRB(18, 12, 18, 24),
+        decoration: BoxDecoration(color: PcTheme.card(ctx), borderRadius: const BorderRadius.vertical(top: Radius.circular(22))),
+        child: SafeArea(
+          top: false,
+          child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Center(child: Container(width: 36, height: 4, decoration: BoxDecoration(color: PcTheme.line(ctx), borderRadius: BorderRadius.circular(2)))),
+            const SizedBox(height: 14),
+            Text(pcTr(l10n, 'post_stats_title', 'Statistiques du post'),
+                style: ThixPolicy.titleStyle.copyWith(fontWeight: FontWeight.bold, fontSize: 15, color: PcTheme.text(ctx))),
+            const SizedBox(height: 4),
+            Text(pcFullDate(post.createdAt), style: ThixPolicy.captionStyle.copyWith(color: PcTheme.text2(ctx))),
+            const SizedBox(height: 12),
+            for (final r in rows)
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: 7),
+                child: Row(children: [
+                  Expanded(child: Text(r.key, style: ThixPolicy.bodyStyle.copyWith(color: PcTheme.text(ctx), fontSize: 13.5))),
+                  Text('${r.value}', style: ThixPolicy.titleStyle.copyWith(fontWeight: FontWeight.bold, fontSize: 14, color: PcTheme.text(ctx))),
+                ]),
+              ),
+          ]),
+        ),
+      ),
+    );
+  }
+
+  Future<void> _showPostMenu(NetworkPost post, bool isOwner, bool isCurrentUserFree, WidgetRef ref, AppLocalizations l10n) async {
+    HapticFeedback.selectionClick();
+    final text = pcPlainText(post.content);
+    final images = post.imageUrls.where(PcValidators.isValidUrl).toList();
+    final videos = post.videoUrls.where(PcValidators.isValidUrl).toList();
+    final canCopyId = PcValidators.isValidId(post.id);
+    await showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: Colors.transparent,
+      isScrollControlled: true,
+      builder: (sheetCtx) {
+        final tc = PcTheme.text(sheetCtx);
+        Widget tile(IconData icon, String label, VoidCallback onTap, {Color? color}) {
+          return ListTile(
+            dense: true,
+            leading: Icon(icon, color: color ?? tc, size: 20),
+            title: Text(label, style: ThixPolicy.bodyStyle.copyWith(color: color ?? tc, fontWeight: FontWeight.w600, fontSize: 13.5)),
+            onTap: () {
+              Navigator.pop(sheetCtx);
+              onTap();
+            },
+          );
+        }
+
+        return Container(
+          constraints: BoxConstraints(maxHeight: MediaQuery.of(sheetCtx).size.height * 0.82),
+          decoration: BoxDecoration(color: PcTheme.card(sheetCtx), borderRadius: const BorderRadius.vertical(top: Radius.circular(22))),
+          child: SafeArea(
+            top: false,
+            child: SingleChildScrollView(
+              padding: const EdgeInsets.only(top: 10, bottom: 12),
+              child: Column(mainAxisSize: MainAxisSize.min, children: [
+                Container(
+                  width: 36,
+                  height: 4,
+                  margin: const EdgeInsets.only(bottom: 8),
+                  decoration: BoxDecoration(color: PcTheme.line(sheetCtx), borderRadius: BorderRadius.circular(2)),
+                ),
+                if (!isOwner) tile(Icons.person_outline_rounded, pcTr(l10n, 'post_view_profile', 'Voir le profil'), () => _openProfile(post.userId)),
+                if (text.isNotEmpty)
+                  tile(Icons.copy_rounded, pcTr(l10n, 'post_copy_text', 'Copier le texte'),
+                      () => pcCopy(context, text, pcTr(l10n, 'post_text_copied', 'Texte copié'))),
+                if (canCopyId)
+                  tile(Icons.link_rounded, pcTr(l10n, 'post_copy_link', 'Copier le lien'),
+                      () => pcCopy(context, pcPostLink(post.id), pcTr(l10n, 'post_link_copied', 'Lien copié'))),
+                tile(Icons.send_outlined, l10n.t('post_share'), () => _sharePost(post)),
+                tile(
+                  post.isSaved ? Icons.bookmark_remove_outlined : Icons.bookmark_add_outlined,
+                  post.isSaved ? pcTr(l10n, 'post_unsave_menu', 'Retiré des enregistrements') : pcTr(l10n, 'post_save_menu', 'Enregistrer'),
+                  () => _toggleSaveUi(post, ref, l10n),
+                ),
+                if (images.length == 1)
+                  tile(Icons.download_rounded, pcTr(l10n, 'post_download_photo', 'Télécharger la photo'), () => pcDownloadMedia(context, images.first)),
+                if (images.length > 1)
+                  tile(Icons.collections_rounded, '${pcTr(l10n, 'post_view_photos', 'Voir et télécharger les photos')} (${images.length})',
+                      () => _openGallery(0, images)),
+                if (videos.isNotEmpty)
+                  tile(Icons.download_rounded, pcTr(l10n, 'post_download_video', 'Télécharger la vidéo'), () => pcDownloadMedia(context, videos.first)),
+                const Divider(height: 8),
+                if (isOwner) ...[
+                  tile(
+                    post.isPinned ? Icons.push_pin_rounded : Icons.push_pin_outlined,
+                    post.isPinned ? pcTr(l10n, 'post_unpin_menu', 'Désépingler du profil') : pcTr(l10n, 'post_pin_menu', 'Épingler sur le profil'),
+                    () => _togglePin(post, ref, l10n),
+                  ),
+                  tile(Icons.insights_rounded, pcTr(l10n, 'post_stats_menu', 'Voir les statistiques'), () => _showStats(post, l10n)),
+                  if (!isCurrentUserFree) tile(Icons.edit_outlined, l10n.t('post_edit'), () => _editPost(post, ref, l10n)),
+                  tile(Icons.delete_outline_rounded, l10n.t('post_delete'), () => _deletePost(post, ref, l10n), color: ThixPolicy.danger),
+                ] else ...[
+                  tile(Icons.visibility_off_outlined, l10n.t('post_hide'), () => _hidePost(post, l10n)),
+                  tile(Icons.flag_outlined, l10n.t('post_report'), () => _showReportDialog(post, l10n), color: ThixPolicy.danger),
+                ],
+              ]),
+            ),
+          ),
         );
       },
     );
   }
-}
 
-/// Hôte : n'affiche la bande que si un Space est actif.
-class PcSpaceLiveBandHost extends StatelessWidget {
-  const PcSpaceLiveBandHost({super.key});
+  void _toggleSaveUi(NetworkPost post, WidgetRef ref, AppLocalizations l10n) {
+    if (!_isAuthenticated) return;
+    HapticFeedback.selectionClick();
+    final was = post.isSaved;
+    ref.read(postItemProvider.notifier).toggleSave();
+    widget.onSave?.call();
+    pcToast(context, was ? pcTr(l10n, 'post_save_removed', 'Retiré des enregistrements') : pcTr(l10n, 'post_save_done', 'Enregistré'), seconds: 1);
+  }
+
+  // ── Badge épinglé (vert NYIKA) ──
+  Widget _buildPinnedBadge(AppLocalizations l10n) {
+    return Container(
+      margin: const EdgeInsets.only(bottom: 8),
+      padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+      decoration: BoxDecoration(
+        color: PcMono.accent.withValues(alpha: 0.12),
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(color: PcMono.accent.withValues(alpha: 0.35)),
+      ),
+      child: Row(mainAxisSize: MainAxisSize.min, children: [
+        const Icon(Icons.push_pin_rounded, size: 11, color: PcMono.accent),
+        const SizedBox(width: 5),
+        Text(l10n.t('post_pinned_label'),
+            style: ThixPolicy.captionStyle.copyWith(fontSize: 10, fontWeight: FontWeight.w800, color: PcMono.accentDeep, letterSpacing: 0.3)),
+      ]),
+    );
+  }
+
+  // ── Header compact (avatar 40, follow vert) ──
+  Widget _buildHeader(
+    NetworkPost post,
+    bool isOwner,
+    bool isFollowing,
+    bool isCertified,
+    CertificationTier? tier,
+    CertificationStatus? status,
+    bool isLegacyVerified,
+    bool isCurrentUserFree,
+    WidgetRef ref,
+    AppLocalizations l10n,
+  ) {
+    final authorName = PcValidators.sanitizeLine(post.authorName, maxLength: 100);
+    final avatar = pcSafeImageUrl(post.authorAvatar);
+    return Row(children: [
+      Semantics(
+        button: true,
+        label: l10n.t('post_open_profile', args: [authorName]),
+        child: GestureDetector(
+          onTap: () => _openProfile(post.userId),
+          child: Stack(clipBehavior: Clip.none, children: [
+            Container(
+              width: 40,
+              height: 40,
+              decoration: BoxDecoration(
+                shape: BoxShape.circle,
+                border: Border.all(color: PcTheme.line(context), width: 1),
+                color: PcTheme.soft(context),
+              ),
+              child: ClipOval(
+                child: avatar != null
+                    ? CachedNetworkImage(imageUrl: avatar, fit: BoxFit.cover, memCacheWidth: 160)
+                    : Icon(Icons.person_rounded, size: 18, color: PcTheme.text2(context)),
+              ),
+            ),
+            if (!isOwner && !isFollowing)
+              Positioned(
+                bottom: -2,
+                right: -2,
+                child: Semantics(
+                  button: true,
+                  label: l10n.t('post_follow'),
+                  child: GestureDetector(
+                    onTap: () async {
+                      if (_followBusy || !_throttleFollow() || !_isAuthenticated) return;
+                      setState(() {
+                        _followBusy = true;
+                        _isFollowingLocal = true;
+                      });
+                      HapticFeedback.selectionClick();
+                      try {
+                        await ref.read(networkServiceProvider).followUser(post.userId).timeout(PcConfig.networkTimeout);
+                        if (!mounted) return;
+                        ref.invalidate(followStatusProvider(post.userId));
+                        ref.invalidate(userProfileProvider(post.userId));
+                        widget.onFollow?.call();
+                      } catch (_) {
+                        PcLog.error('followUser failed', {'userId': post.userId});
+                        if (mounted) setState(() => _isFollowingLocal = false);
+                      } finally {
+                        if (mounted) setState(() => _followBusy = false);
+                      }
+                    },
+                    child: Container(
+                      width: 18,
+                      height: 18,
+                      decoration: BoxDecoration(
+                        shape: BoxShape.circle,
+                        color: PcMono.accent,
+                        border: Border.all(color: PcTheme.card(context), width: 2),
+                      ),
+                      child: const Icon(Icons.add_rounded, size: 12, color: Colors.white),
+                    ),
+                  ),
+                ),
+              ),
+          ]),
+        ),
+      ),
+      const SizedBox(width: 10),
+      Expanded(
+        child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: () => _openProfile(post.userId),
+          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Row(children: [
+              Flexible(
+                child: Text(
+                  authorName,
+                  style: ThixPolicy.titleStyle.copyWith(fontWeight: FontWeight.bold, fontSize: 14, color: PcTheme.text(context), letterSpacing: -0.2),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
+              if (isCertified)
+                CertificationNameBadge(tier: tier, status: status, showLabel: false, iconSize: 14, padding: const EdgeInsets.only(left: 6))
+              else if (isLegacyVerified)
+                const Padding(padding: EdgeInsets.only(left: 6), child: Icon(Icons.verified_rounded, color: PcMono.accent, size: 14)),
+            ]),
+            const SizedBox(height: 2),
+            GestureDetector(
+              onLongPress: () => pcToast(context, pcFullDate(post.createdAt), seconds: 2),
+              child: Text(pcTimeAgo(context, post.createdAt),
+                  style: ThixPolicy.captionStyle.copyWith(fontSize: 10.5, color: PcTheme.text2(context), fontWeight: FontWeight.w600)),
+            ),
+          ]),
+        ),
+      ),
+      IconButton(
+        tooltip: pcTr(l10n, 'post_more_options', "Plus d'options"),
+        onPressed: () => _showPostMenu(post, isOwner, isCurrentUserFree, ref, l10n),
+        icon: Icon(Icons.more_horiz_rounded, color: PcTheme.text2(context), size: 20),
+        constraints: const BoxConstraints(minWidth: 36, minHeight: 36),
+        padding: EdgeInsets.zero,
+      ),
+    ]);
+  }
+
+  // ── Barre d'actions (pilules grises via PcActionBtn v3) ──
+  Widget _buildActionRow(NetworkPost post, bool isLiked, bool isOwner, WidgetRef ref, AppLocalizations l10n) {
+    final emoji = isLiked ? pcReactionEmoji(PcCache.instance.myReactions[post.id]) : null;
+    final grey = PcTheme.text2(context);
+    final impressions = _impressionsOf(post);
+    return Row(
+      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+      children: [
+        PcActionBtn(
+          key: _likeKey,
+          icon: isLiked ? Icons.bolt_rounded : Icons.bolt_outlined,
+          iconWidget: PcPop(
+            active: isLiked,
+            child: emoji != null
+                ? Text(emoji, style: const TextStyle(fontSize: 18, height: 1.1))
+                : Icon(isLiked ? Icons.bolt_rounded : Icons.bolt_outlined, size: 20, color: isLiked ? PcMono.accent : grey),
+          ),
+          labelWidget: PcAnimatedCount(count: post.likesCount, color: isLiked ? PcMono.accentDeep : grey),
+          color: isLiked ? PcMono.accentDeep : grey,
+          onTap: () {
+            if (!_isAuthenticated) return;
+            HapticFeedback.selectionClick();
+            ref.read(postItemProvider.notifier).toggleLike();
+          },
+          onLongPress: () => _showReactions(ref),
+          semanticsLabel: isLiked ? l10n.t('post_unlike') : l10n.t('post_like'),
+        ),
+        PcActionBtn(
+          icon: Icons.chat_bubble_outline_rounded,
+          labelWidget: PcAnimatedCount(count: post.commentsCount, color: grey),
+          color: grey,
+          onTap: () => _openComments(post.id),
+          semanticsLabel: l10n.t('post_comments'),
+        ),
+        PcActionBtn(
+          icon: Icons.repeat_rounded,
+          labelWidget: PcAnimatedCount(count: post.repostsCount, color: post.isReposted ? ThixPolicy.success : grey),
+          color: post.isReposted ? ThixPolicy.success : grey,
+          onTap: () => _repost(post, ref, l10n),
+          semanticsLabel: l10n.t('post_repost'),
+        ),
+        PcActionBtn(
+          icon: Icons.bar_chart_rounded,
+          labelWidget: PcAnimatedCount(count: impressions, color: grey),
+          color: grey,
+          onTap: () {
+            HapticFeedback.selectionClick();
+            if (isOwner) {
+              _showStats(post, l10n);
+            } else {
+              pcToast(context, l10n.t('post_impressions', args: ['$impressions']));
+            }
+          },
+          semanticsLabel: l10n.t('post_impressions_label'),
+        ),
+        PcActionBtn(
+          icon: Icons.send_outlined,
+          label: '',
+          color: grey,
+          onTap: widget.onShare ?? () => _sharePost(post),
+          semanticsLabel: l10n.t('post_share'),
+        ),
+        PcActionBtn(
+          icon: post.isSaved ? Icons.bookmark_rounded : Icons.bookmark_border_rounded,
+          label: '',
+          color: post.isSaved ? PcMono.accentDeep : grey,
+          onTap: () => _toggleSaveUi(post, ref, l10n),
+          semanticsLabel: post.isSaved ? l10n.t('post_unsave') : l10n.t('post_save'),
+        ),
+      ],
+    );
+  }
+
+  // ── BUILD ──
   @override
   Widget build(BuildContext context) {
-    return AnimatedBuilder(
-      animation: SpaceLiveBus.instance,
-      builder: (context, _) {
-        final s = SpaceLiveBus.instance.state;
-        if (!s.active) return const SizedBox.shrink();
-        return Padding(
-          padding: const EdgeInsets.fromLTRB(16, 10, 16, 2),
-          child: PcSpaceLiveBand(
-            title: s.title,
-            listeners: s.listeners,
-            muted: s.muted,
-            isHost: s.isHost,
-            onReopen: SpaceLiveBus.onReopen,
-            onToggleMute: SpaceLiveBus.onMuteToggle,
-            onLeave: SpaceLiveBus.onLeave,
-          ),
-        );
-      },
+    final l10n = AppLocalizations.of(context);
+    return ProviderScope(
+      overrides: _overrides,
+      child: Consumer(
+        builder: (context, ref, _) {
+          _innerRef = ref;
+          final post = ref.watch(postItemProvider);
+          final isOwner = widget.currentProfileId == post.userId;
+          final authorProfile = ref.watch(userProfileProvider(post.userId)).valueOrNull;
+          CertificationTier? tier;
+          CertificationStatus? status;
+          var isCertified = false;
+          var isLegacyVerified = false;
+          if (authorProfile != null) {
+            tier = CertificationTierX.parse(authorProfile['certification_tier']);
+            status = CertificationStatusX.parse(authorProfile['certification_status']);
+            isCertified = status == CertificationStatus.approved || status == CertificationStatus.generated;
+            isLegacyVerified = authorProfile['is_verified'] == true;
+          }
+          final currentUserProfile = ref.watch(userProfileProvider(widget.currentProfileId)).valueOrNull;
+          var isCurrentUserFree = true;
+          if (currentUserProfile != null) {
+            final t = (currentUserProfile['certification_tier']?.toString().toLowerCase()) ?? 'gratuit';
+            isCurrentUserFree = t == 'gratuit' || t == 'none';
+          }
+          final isFollowingDB = ref.watch(followStatusProvider(post.userId)).valueOrNull;
+          final isFollowing = isFollowingDB ?? _isFollowingLocal;
+          final showContent = post.content.isNotEmpty && !pcIsGhostRepost(post);
+
+          // ✅ v9 : plus de bordures dorées — fond fourni par la carte parente
+          final card = Container(
+            color: PcTheme.card(context),
+            child: Material(
+              color: Colors.transparent,
+              child: InkWell(
+                onTap: widget.onTap ?? () => _openComments(post.id),
+                onLongPress: () => _showPostMenu(post, isOwner, isCurrentUserFree, ref, l10n),
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(12, 12, 12, 4),
+                  child: Stack(children: [
+                    GestureDetector(
+                      onDoubleTap: () => _doubleTapLike(post, ref),
+                      child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+                        if (post.isPinned) _buildPinnedBadge(l10n),
+                        _buildPostBadge(post, l10n),
+                        _buildHeader(post, isOwner, isFollowing, isCertified, tier, status, isLegacyVerified, isCurrentUserFree, ref, l10n),
+                        if (post.isRepostCard)
+                          Padding(
+                            padding: const EdgeInsets.only(top: 8, bottom: 4),
+                            child: Row(children: [
+                              Icon(Icons.repeat_rounded, size: 13, color: PcTheme.text2(context)),
+                              const SizedBox(width: 6),
+                              Text(l10n.t('reposted_label'),
+                                  style: ThixPolicy.captionStyle.copyWith(fontSize: 11, fontWeight: FontWeight.w600, color: PcTheme.text2(context))),
+                            ]),
+                          ),
+                        const SizedBox(height: 10),
+                        if (showContent) _buildPostContent(post, l10n),
+                        if (post.isRepostCard && PcValidators.isValidId(post.repostOfId)) ...[
+                          const SizedBox(height: 10),
+                          PcOriginalPostEmbed(postId: post.repostOfId!),
+                        ],
+                        if (!post.isRepostCard && (post.hasImages || post.hasVideos)) ...[
+                          const SizedBox(height: 10),
+                          RepaintBoundary(child: _buildMedia([...post.imageUrls, ...post.videoUrls], l10n)),
+                        ],
+                        if (post.hasAudio && post.audioUrls.isNotEmpty) ...[
+                          const SizedBox(height: 10),
+                          RepaintBoundary(child: PcAudioPlayer(audioUrl: post.audioUrls.first, duration: post.audioDurationSeconds)),
+                        ],
+                        if (post.postType == PostType.poll && PcValidators.isValidPollData(post.pollData)) ...[
+                          const SizedBox(height: 10),
+                          _buildPollWidget(post, l10n),
+                        ] else if (post.postType == PostType.challenge) ...[
+                          const SizedBox(height: 10),
+                          _buildChallengeWidget(post, l10n),
+                        ],
+                        const SizedBox(height: 10),
+                        if (post.likesCount > 0)
+                          PcLikersStack(count: post.likesCount, postId: post.id, isLikedByMe: post.isLiked, l10n: l10n),
+                        _buildActionRow(post, post.isLiked, isOwner, ref, l10n),
+                      ]),
+                    ),
+                    if (_loveBurst)
+                      Positioned.fill(
+                        child: Center(
+                          child: IgnorePointer(
+                            child: PcPop(
+                              active: _loveBurst,
+                              child: Icon(
+                                Icons.favorite_rounded,
+                                size: 84,
+                                color: PcMono.accent.withValues(alpha: 0.92),
+                                shadows: [
+                                  Shadow(color: Colors.black.withValues(alpha: 0.25), blurRadius: 18, offset: const Offset(0, 4)),
+                                ],
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                  ]),
+                ),
+              ),
+            ),
+          );
+
+          return RepaintBoundary(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                if (widget.isFirst) const PcSpaceLiveBandHost(),
+                card,
+              ],
+            ),
+          );
+        },
+      ),
     );
   }
 }
